@@ -1,0 +1,125 @@
+# mycareplan
+
+Unofficial; not affiliated with or endorsed by Qure4u or any practice.
+
+`mycareplan` signs in to Qure4u's MyCarePlan as you and reads what the app
+shows you, for [medrec](https://github.com/own-your-health/medrec-cli)
+(`medrec import --from mycareplan`) or for files you keep yourself: the
+documents you signed (consents, policies, intake forms, as PDFs), your
+messages with the practice, your appointments and your vitals. It is
+read-only: apart from signing in, it sends GET requests alone, and nothing
+it does changes anything at the practice.
+
+## Who it is for
+
+Anyone whose medical practice uses MyCarePlan for check-in, forms and
+messages. Practices brand it as their own app ("<Practice> CarePlan" in the
+app stores); the practice's website links its web version,
+`https://web.my-care-plan.com`. If you can sign in there, `mycareplan` can
+read your account.
+
+You need:
+
+- the MyCarePlan account's user name and password. The user name is the one
+  you chose when you registered, which is not always your email address. On
+  the sign-in page, "Get help accessing your account" sends a forgotten one;
+- macOS (the release builds are tested there) or Linux, where the vault's
+  key goes into the desktop's Secret Service keyring.
+
+An account with two-factor sign-in turned on is not supported yet: sign-in
+stops with exit 3 and says so.
+
+## The site's terms
+
+Qure4u's Platform and Services Terms of Use forbid reaching the platform
+with "scripts, bots, spiders, scraper, crawlers, data mining tools or the
+like" other than Qure4u's own software or an ordinary web browser, forbid
+reverse engineering it, and say Qure4u may investigate and prosecute
+violations. `mycareplan` is such a program, built by reading the web app's
+own requests. In plain words: using it can breach those terms, and Qure4u
+may close the account if it does. The terms are at
+<https://www.qure4u.com/end-user-terms-of-service/>; read them and decide
+for yourself before using it.
+
+## Install
+
+From a release (macOS arm64 and x86_64, Linux x86_64):
+
+```sh
+gh release download --repo own-your-health/mycareplan-cli --pattern 'mycareplan-aarch64-apple-darwin.tar.gz*'
+shasum -a 256 -c mycareplan-aarch64-apple-darwin.tar.gz.sha256
+tar xzf mycareplan-aarch64-apple-darwin.tar.gz && mv mycareplan ~/.local/bin/
+```
+
+From source: `make install` (Rust 1.89 or later).
+
+## Quick start
+
+```sh
+# 1. A profile per person's MyCarePlan account, named as you like.
+mycareplan profiles add alex
+
+# 2. The practice, by a name of your own.
+mycareplan orgs add clinic
+
+# 3. Sign in. The password comes from stdin, an environment variable,
+#    1Password, or a prompt; never from the command line.
+mycareplan auth login --profile alex --org clinic --username <USER NAME> --stdin
+#    or: mycareplan auth login ... --username-op op://Vault/Item/username --op op://Vault/Item/password
+
+# 4. Read.
+mycareplan documents list --profile alex --org clinic
+mycareplan records export --profile alex --org clinic --ndjson > /dev/null
+#    or straight into medrec: medrec import --from mycareplan ...
+```
+
+## What needs a person, and how long a sign-in lasts
+
+- Making the MyCarePlan account, and its user name and password, is yours.
+- `mycareplan auth login` needs nothing more. It stores the user name and
+  password in mycareplan's vault with the session's tokens. The access token
+  lasts about an hour; the next command renews it by itself with the refresh
+  token, or signs in again with the stored password. A sign-in therefore
+  lasts until the password changes.
+- Failed sign-ins can lock an account. mycareplan renews at most once per
+  command and stops on a refused password.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `profiles list\|add\|remove` | The logins (`profile-list/v1`). Removing one removes its stored sign-ins |
+| `orgs list\|add\|remove` | The practices (`org-list/v1`) |
+| `auth login\|status\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself |
+| `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
+| `records export --ndjson [--since D]` | Every list the app shows, as JSON, and every signed document's PDF, each a `DocumentReference` with its `Binary`, as `records-stream/v1`. `--since` bounds the signed documents |
+| `documents list` | The lists, then the signed documents, newest first (`document-list/v1`); `--since`, `--until`, `--limit` |
+| `documents download <ID> [-o <FILE>\|-]`, `--all [-o <DIR>]` | Save one or every one (`document-download/v1`, `document-download-batch/v1`); alias `get` |
+| `api GET <PATH>` | One read on the API as the profile; the answer as the API sends it |
+| `config path\|show`, `info`, `completions`, `self-update` | As in every family CLI |
+
+`--json` gives one JSON document per command. Exit codes: 0 ok, 2 usage,
+3 sign-in, 4 not found, 5 MyCarePlan, 6 confirmation needed.
+
+The lists are exported whole, as the API answers them: appointments,
+messages (each thread with its messages), vitals, the signed documents, and
+each practice's documents. `mycareplan` does not yet map them into FHIR
+`Appointment`, `Communication` or `Observation` records; medrec keeps them
+as documents.
+
+## Where things are kept
+
+- Config (`mycareplan config path`): the profiles and the practices. No
+  secret, user name or record.
+- Vault: `~/.config/mycareplan/vault/`, one encrypted owner-only file per
+  profile and practice holding the user name, password, the web app's OAuth
+  client and the tokens, sealed with one key in the OS keychain
+  (`piekstra.mycareplan`, item `vault-key`). A new build of mycareplan asks
+  the keychain once.
+- `mycareplan` sends the password and tokens only to the configured API on
+  `my-care-plan.com`.
+
+## License
+
+Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General Public License,
+version 3 only (AGPL-3.0-only); see LICENSE.

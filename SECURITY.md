@@ -1,0 +1,44 @@
+# Security
+
+Report a vulnerability privately through GitHub's "Report a vulnerability"
+(Security tab), not in an issue.
+
+## What mycareplan touches
+
+- Contacts no server except GitHub, for `self-update`; the web app,
+  `https://web.my-care-plan.com`, for its sign-in page and script (no
+  credential sent); and the configured API, only under its root, on
+  `my-care-plan.com` alone (checked when the practice is added and again
+  before every request). No redirect is followed.
+- Sends to the API: the password and refresh grants to `/oauth/v2/token`
+  under the web app's OAuth client, and GET requests with the access token.
+  `mycareplan api` is held to GET, under the API's root, checked before
+  anything is sent.
+- Stores one vault entry per profile and practice, `<profile>/<org>`: the
+  user name, the password, the web app's OAuth client, the access and
+  refresh tokens, when the access token ends, and two times. The vault
+  (`pk_cli_auth::vault`) is encrypted owner-only files under
+  `~/.config/mycareplan/vault/`, with one key in the keychain (service
+  `piekstra.mycareplan`, account `vault-key`). A secret never goes on a
+  command line or into a log, and no error quotes an answer's body; a refused
+  sign-in names the OAuth error code alone.
+- The config file (`0600`) holds the profile names and the practices' API
+  addresses: no secret, no user name, no record.
+- `auth logout`, `profiles remove` and `auth reset` remove what they name.
+
+## What mycareplan never does
+
+- Changes anything at the practice: no message, form, signature, payment,
+  appointment or setting.
+- Sends a record or its contents anywhere but stdout, a file or directory
+  you name, or, for `documents download` without `-o`, the current
+  directory.
+- Takes a password on the command line.
+
+## Tests
+
+`MYCAREPLAN_KEYCHAIN_SERVICE` (tests and `make smoke` only) moves the vault
+under `$XDG_CONFIG_HOME` with its key in a file there, so no test reads or
+writes the keychain, and `MYCAREPLAN_TEST_API_ROOT` points every practice and
+the web app at a server on this machine; both are ignored unless that
+variable is set, and the override accepts only a loopback address.

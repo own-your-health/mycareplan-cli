@@ -1,0 +1,1 @@
+var dev={serverUrl:"https://api.example.test",clientId:"9_notthisone",clientSecret:"notthisone"},prod={name:"prod",production:!0,hcHost:"https://www.my-care-plan.com",serverUrl:"https://api.my-care-plan.com",clientId:"1_synthetictestclient",clientSecret:"synthetictestsecret",googleMapsApiKey:"none"};

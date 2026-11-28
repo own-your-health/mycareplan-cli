@@ -1,0 +1,51 @@
+[package]
+name = "mycareplan-cli"
+description = "Unofficial read-only CLI that downloads a patient's own records from Qure4u's MyCarePlan patient app, as white-labeled by a medical practice (health-records/v1)."
+version = "0.1.0"
+edition = "2021"
+# pk-cli-auth's vault lock uses File::try_lock (1.89).
+rust-version = "1.89"
+license = "AGPL-3.0-only"
+repository = "https://github.com/own-your-health/mycareplan-cli"
+authors = ["piekstra"]
+publish = false
+
+[lib]
+name = "mycareplan"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mycareplan"
+path = "src/main.rs"
+
+[dependencies]
+# Every pk-cli-* on the cli-common tag medical-common v0.6.13 builds on, so
+# each shared crate is compiled once.
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1", features = ["reqwest"] }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
+pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.13" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
+base64 = "0.22"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+assert_cmd = "2"
+predicates = "3"
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "z"

@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+.DS_Store
+
+# Never commit real MyCarePlan data: no record files, API captures or HAR
+# files. Fixtures are synthetic (tests/fixtures/README.md).
+/captures
+*.har
+*.raw.json
+*.raw.html
+*.pdf
