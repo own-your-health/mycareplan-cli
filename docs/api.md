@@ -60,11 +60,11 @@ with the password when the refresh token is refused.
 |---|---|
 | `GET /api/user/account` | The account: `id` (the user id every other path takes), `username`, `email`, `firstName`, `lastName`, `birthdate`, `timezone`, … |
 | `GET /api/current-user-clinics` | A list of the practices the account is connected to: `id`, `clinicUuid`, `title`, `phone`, `address`, `timezone`, `patientId`, `userId`, `moduleSettings`, `permissions` |
-| `GET /api/appointments` | A list of appointments |
+| `GET /api/appointments` | A list of appointments: `appointmentId`, `appointmentStartAt`, `timezone`, `doctorName`, `doctorImage`, `appointmentTitle`, `clinicName`, `isVideoAppointment` (the fields the web app's list shows; no status) |
 | `GET /api/messaging/threads` | A list of threads: `threadId`, `title`, `unreadCount`, `lastMessage`, `participantList` |
 | `GET /api/messaging/threads/<threadId>/messages?count=<n>&dir=desc&order=createdAt&page=<p>` | `{"messageList": [...], "participantList", "clinicId", "clinicName", "noReply"}`; each message `messageId`, `text`, `createdAt`, `isOwner`, `attachments`. A page shorter than `count` is the last |
 | `GET /api/chart-vitals` | The vitals the app charts: `id`, `label`, `stringId` |
-| `GET /api/vitals/users/<id>/values/table?vitalStringIdList[]=<stringId>…&startDate=<ISO date-time>&finishDate=<ISO date-time>&limit=<1-100>&offset=<n>` | A list of the patient's values |
+| `GET /api/vitals/users/<id>/values/table?vitalStringIdList[]=<stringId>…&startDate=<ISO date-time>&finishDate=<ISO date-time>&limit=<1-100>&offset=<n>` | A list of the patient's values. The body is the list; the total is the `x-total-count` header. The web app for patients never reads this table, so its row fields are not confirmed: `mycareplan` reads `stringId`, `value`, `unit` and `measuredDateAt` (the names the app's vitals form writes), with `id` and `clinicName` when present |
 | `GET /api/users/<id>/documents/signed` | A list of signed documents, one group per document: `entityId`, `entityType` (`clinic_document`), `title`, `clinic` (`id`, `name`), `items` (`id`, `href`, `signedAt`, `expiresAt`) |
 | `GET /api/attachment/users/<id>/documents/clinics/<clinicId>` | The practice's documents for the patient, one per file: `id`, `attachmentId`, `fileName`, `href`, `type` (a snake_case name for the kind of document), `signedAt`, `expiresAt`, `hasAttachment` |
 | `GET <href>` (`/api/v8/attachment/…`) | The document's file, `application/pdf`, directly (no redirect) |
@@ -75,16 +75,31 @@ The two documents lists name the same files by the same `href`;
 ## What mycareplan emits
 
 `records export` writes `records-stream/v1` (health-records/v1, method
-`portal`): the `Organization` (the practice's `title` when the account has
-one practice), a `Patient` whose id is a digest of the API and the user id,
-then a `DocumentReference` and `Binary` per list (`appointments`,
-`message-threads`, `vitals`, `signed-documents`, `documents-<clinicId>`),
-each the API's answer kept whole as JSON (the messages list holds the
-threads and each thread's message pages), then a `DocumentReference` and
-`Binary` per signed document's PDF (`doc-<attachmentId>`). Every resource
-carries `meta.source` `mycareplan:api` and the tag
-`mapped-from-patient-app`. A list or file that cannot be read is a skip in
-the trailer; a refused sign-in ends the stream incomplete.
+`portal`):
+
+- the `Organization` (the practice's `title` when the account has one
+  practice) and a `Patient` whose id is a digest of the API and the user id;
+- an `Encounter` per past appointment, `appt-<appointmentId>`: `period.start`
+  from `appointmentStartAt`, `type` the title, the doctor as a participant
+  and the clinic as `serviceProvider`. The list carries no status, so
+  `status` is `unknown`; a future appointment is not a record;
+- an `Observation` per vitals row whose type, value, unit and time are known
+  (`vital-<id>`): weight, height, BMI, blood pressure (systolic and
+  diastolic components), heart rate, temperature, respiratory rate, oxygen
+  saturation and blood glucose, with their LOINC codes and UCUM units. A row
+  that names a clinic has it as `performer`;
+- a `DocumentReference` and `Binary` per list (`appointments`, `vitals`,
+  `signed-documents`, `documents-<clinicId>`), each the API's answer kept
+  whole as JSON, and `message-threads`, a plain-text transcript of every
+  thread, oldest message first, with who wrote each;
+- a `DocumentReference` and `Binary` per signed document's PDF
+  (`doc-<attachmentId>`).
+
+Every resource carries `meta.source` `mycareplan:api` and the tag
+`mapped-from-patient-app`. `--since` bounds the PDFs, the Encounters and the
+Observations; the lists are always written. A list, thread or file that
+cannot be read is a skip in the trailer; a refused sign-in ends the stream
+incomplete.
 
 ## Traps
 

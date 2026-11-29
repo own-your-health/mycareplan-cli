@@ -227,7 +227,7 @@ fn listed(reader: &mut Reader, acct: &Account, range: &RangeArgs) -> Result<(Vec
         for s in records::sections(acct) {
             let mut d = Document::new(s.id.clone(), s.title.clone());
             d.category = Some(records::SECTION_CATEGORY.into());
-            d.file = Some(file_name(&s.id, None, "json"));
+            d.file = Some(file_name(&s.id, None, s.ext()));
             out.push((d, Source::Section(s)));
         }
     }
@@ -260,14 +260,7 @@ fn in_range(date: Option<&str>, range: &RangeArgs) -> bool {
 
 fn fetch(reader: &mut Reader, source: &Source) -> Result<Vec<u8>, CliError> {
     match source {
-        Source::Section(s) => {
-            let v = if s.id == "vitals" {
-                records::vitals(reader, &s.path)?
-            } else {
-                reader.get_json(&s.path)?
-            };
-            serde_json::to_vec_pretty(&v).map_err(|e| CliError::Other(format!("serializing: {e}")))
-        }
+        Source::Section(s) => records::read_section(reader, s, &crate::time::now_rfc3339()).map(|b| b.bytes),
         Source::File(d) => records::fetch_file(reader, d).map(|(b, _)| b),
     }
 }

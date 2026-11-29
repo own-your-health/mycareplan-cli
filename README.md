@@ -92,7 +92,7 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 | `orgs list\|add\|remove` | The practices (`org-list/v1`) |
 | `auth login\|status\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself |
 | `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
-| `records export --ndjson [--since D]` | Every list the app shows, as JSON, and every signed document's PDF, each a `DocumentReference` with its `Binary`, as `records-stream/v1`. `--since` bounds the signed documents |
+| `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
 | `documents list` | The lists, then the signed documents, newest first (`document-list/v1`); `--since`, `--until`, `--limit` |
 | `documents download <ID> [-o <FILE>\|-]`, `--all [-o <DIR>]` | Save one or every one (`document-download/v1`, `document-download-batch/v1`); alias `get` |
 | `api GET <PATH>` | One read on the API as the profile; the answer as the API sends it |
@@ -101,11 +101,10 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 `--json` gives one JSON document per command. Exit codes: 0 ok, 2 usage,
 3 sign-in, 4 not found, 5 MyCarePlan, 6 confirmation needed.
 
-The lists are exported whole, as the API answers them: appointments,
-messages (each thread with its messages), vitals, the signed documents, and
-each practice's documents. `mycareplan` does not yet map them into FHIR
-`Appointment`, `Communication` or `Observation` records; medrec keeps them
-as documents.
+Past appointments become FHIR `Encounter`s and vitals of known kinds become
+`Observation`s with LOINC codes. The messages are one plain-text transcript.
+Every list is also kept whole as the API answers it, so a row that does not
+map is not lost.
 
 ## Where things are kept
 

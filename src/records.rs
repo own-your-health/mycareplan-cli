@@ -1,11 +1,12 @@
 //! The patient's records on MyCarePlan, read as the app reads them
 //! (docs/api.md, "Reading"):
 //!
-//! - **sections**: each list the app shows (appointments, message threads
-//!   and their messages, vitals, the signed documents, each practice's
-//!   documents) kept whole as the API answers it, a JSON
-//!   `DocumentReference` with its `Binary`, so nothing is lost while the
-//!   answers' shapes are mapped;
+//! - **sections**: each list the app shows (appointments, vitals, the
+//!   signed documents, each practice's documents) kept whole as the API
+//!   answers it, a JSON `DocumentReference` with its `Binary`, and the
+//!   message threads as a plain-text transcript;
+//! - **records** mapped from the lists (`crate::mapping`): each past
+//!   appointment an `Encounter`, each known vital an `Observation`;
 //! - **files**: each document with a file (a PDF the patient signed), as a
 //!   `DocumentReference` with the file as its `Binary`.
 //!
@@ -139,6 +140,77 @@ pub struct Section {
     pub id: String,
     pub title: String,
     pub path: String,
+}
+
+impl Section {
+    /// The section's file: the message threads are a transcript, the rest
+    /// the API's JSON.
+    pub fn content_type(&self) -> &'static str {
+        if self.id == "message-threads" {
+            "text/plain"
+        } else {
+            "application/json"
+        }
+    }
+
+    pub fn ext(&self) -> &'static str {
+        if self.id == "message-threads" {
+            "txt"
+        } else {
+            "json"
+        }
+    }
+}
+
+/// A section as read: its file, the API's answer behind it, and the
+/// threads that would not read (message threads only).
+pub struct SectionBody {
+    pub answer: Value,
+    pub bytes: Vec<u8>,
+    pub unreadable_threads: Vec<CliError>,
+}
+
+/// Read one section. A thread that will not read is left out of the
+/// transcript and named in `unreadable_threads`; a refused sign-in is an
+/// error.
+pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result<SectionBody, CliError> {
+    let ser = |v: &Value| serde_json::to_vec_pretty(v).map_err(|e| CliError::Other(format!("serializing: {e}")));
+    match s.id.as_str() {
+        "vitals" => {
+            let answer = vitals(reader, &s.path)?;
+            Ok(SectionBody {
+                bytes: ser(&answer)?,
+                answer,
+                unreadable_threads: Vec::new(),
+            })
+        }
+        "message-threads" => {
+            let threads = reader.get_json(&s.path)?;
+            let mut pages = Vec::new();
+            let mut unreadable = Vec::new();
+            for tid in thread_ids(&threads) {
+                match thread_messages(reader, &tid) {
+                    Ok(m) => pages.push((tid, m)),
+                    Err(e) if e.is_auth() => return Err(e),
+                    Err(e) => unreadable.push(e),
+                }
+            }
+            let text = crate::mapping::transcript(&threads, &pages, pulled_at);
+            Ok(SectionBody {
+                answer: threads,
+                bytes: text.into_bytes(),
+                unreadable_threads: unreadable,
+            })
+        }
+        _ => {
+            let answer = reader.get_json(&s.path)?;
+            Ok(SectionBody {
+                bytes: ser(&answer)?,
+                answer,
+                unreadable_threads: Vec::new(),
+            })
+        }
+    }
 }
 
 /// The sections of an account, in the order they are read. A thread's
@@ -410,7 +482,7 @@ pub fn organization(org_name: &str, org: &Org, clinics: &[Clinic]) -> Organizati
     }
 }
 
-fn meta(last_updated: &str) -> Value {
+pub fn meta(last_updated: &str) -> Value {
     json!({
         "lastUpdated": last_updated,
         "source": META_SOURCE,
@@ -480,7 +552,7 @@ pub fn section_reference(s: &Section, patient_id: &str, org_id: &str, size: usiz
         "date": pulled_at,
         "description": format!("{} as the MyCarePlan app shows them", s.title),
         "content": [{"attachment": {
-            "contentType": "application/json",
+            "contentType": s.content_type(),
             "url": format!("Binary/{}", s.id),
             "size": size,
             "title": s.title,
@@ -536,7 +608,8 @@ pub fn header(org: &Organization, patient_id: &str, since: Option<&str>, pulled_
     if let Some(s) = since {
         h.since = Some(s.into());
         // The sections are each list as of today, so they are always
-        // written; --since bounds the signed documents' files.
+        // written; --since bounds the signed documents' files, the
+        // Encounters and the Observations.
         h.since_unbounded = vec![
             "Organization".into(),
             "Patient".into(),
@@ -577,14 +650,14 @@ pub fn export<W: Write>(
         w.resource(&RawResource::from_value(&organization_resource(&o, &pulled_at))?)?;
         w.resource(&RawResource::from_value(&patient_resource(&pid, &o.id, &pulled_at))?)?;
         let mut lists = Vec::new();
+        let now = i64::try_from(crate::time::now()).unwrap_or(i64::MAX);
+        let after = |at: Option<&str>| match (since, at) {
+            (Some(s), Some(at)) => at.get(..10).is_some_and(|day| day >= s),
+            _ => true,
+        };
         for s in sections(&acct) {
-            let read = if s.id == "vitals" {
-                vitals(reader, &s.path)
-            } else {
-                reader.get_json(&s.path)
-            };
-            let body = match read {
-                Ok(v) => v,
+            let body = match read_section(reader, &s, &pulled_at) {
+                Ok(b) => b,
                 Err(e) if e.is_auth() => return Err(e),
                 Err(e) => {
                     w.skip(Skip::resource(
@@ -596,39 +669,41 @@ pub fn export<W: Write>(
                     continue;
                 }
             };
-            let body = if s.id == "message-threads" {
-                let mut threads = Vec::new();
-                for tid in thread_ids(&body) {
-                    match thread_messages(reader, &tid) {
-                        Ok(m) => threads.push(json!({"threadId": tid, "messages": m})),
-                        Err(e) if e.is_auth() => return Err(e),
-                        Err(e) => w.skip(Skip::resource(
-                            "DocumentReference",
-                            s.id.clone(),
-                            "thread_unreadable",
-                            e.message(),
-                        )),
-                    }
-                }
-                json!({"threads": body, "messages": threads})
-            } else {
-                body
-            };
-            if s.id == "signed-documents" || s.id.starts_with("documents-") {
-                lists.push(body.clone());
+            for e in &body.unreadable_threads {
+                w.skip(Skip::resource(
+                    "DocumentReference",
+                    s.id.clone(),
+                    "thread_unreadable",
+                    e.message(),
+                ));
             }
-            let bytes = serde_json::to_vec_pretty(&body).map_err(|e| CliError::Other(format!("serializing: {e}")))?;
+            let mapped = match s.id.as_str() {
+                "appointments" => crate::mapping::encounters(&body.answer, now, &pid, &o.id, &meta(&pulled_at)),
+                "vitals" => crate::mapping::observations(&body.answer, &pid, &meta(&pulled_at)),
+                _ => Vec::new(),
+            };
+            for r in mapped {
+                let at = r["period"]["start"]
+                    .as_str()
+                    .or_else(|| r["effectiveDateTime"].as_str());
+                if after(at) {
+                    w.resource(&RawResource::from_value(&r)?)?;
+                }
+            }
+            if s.id == "signed-documents" || s.id.starts_with("documents-") {
+                lists.push(body.answer);
+            }
             w.resource(&RawResource::from_value(&section_reference(
                 &s,
                 &pid,
                 &o.id,
-                bytes.len(),
+                body.bytes.len(),
                 &pulled_at,
             ))?)?;
             w.resource(&RawResource::from_value(&binary(
                 &s.id,
-                "application/json",
-                &bytes,
+                s.content_type(),
+                &body.bytes,
                 &pulled_at,
             ))?)?;
         }

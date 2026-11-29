@@ -1,1 +1,1 @@
-[{"stringId":"weight","value":"70","unit":"kg","createdAt":"2024-03-01T08:00:00+00:00"}]
+[{"id":601,"stringId":"weight","value":"70","unit":"kg","measuredDateAt":"2005-03-18T08:00:00"},{"id":602,"stringId":"blood_pressure","value":"111/77","unit":"mmHg","measuredDateAt":"2005-03-18T08:00:00","clinicName":"Example Family Clinic"}]

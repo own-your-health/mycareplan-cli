@@ -16,6 +16,7 @@ pinned to tags.
 | `src/auth.rs` | `auth *`, and `Reader`: reads that renew the token by themselves |
 | `src/session.rs` | The vault entries (the one seam that knows where secrets live) |
 | `src/records.rs` | The account, the lists, the signed documents' files, the patient id, and the FHIR records stream |
+| `src/mapping.rs` | Past appointments as Encounters, vitals as Observations, the message threads as a transcript |
 | `src/read.rs` | `patients list`, `records export`, `documents list\|download` |
 | `docs/api.md` | Every request, how it was learned, and the traps |
 

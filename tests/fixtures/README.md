@@ -7,6 +7,10 @@ the field names, nesting and types are the API's, and every value (names, ids, d
 made up for these tests. The scenario (how many documents, which kinds,
 which dates) was invented too and says nothing about any account.
 
+`appointments.json` and `vitals-table.json` take their field names from the
+web app's script (its appointment list and its vitals form), not from an
+answer: docs/api.md says which are unconfirmed.
+
 `web/` stands in for the web app's sign-in page and script, which hold its
 OAuth client; the client id and secret here are placeholders, not the real
 app's.

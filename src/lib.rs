@@ -7,6 +7,7 @@ pub mod app;
 pub mod auth;
 pub mod cli;
 pub mod fsutil;
+pub mod mapping;
 pub mod orgs;
 pub mod read;
 pub mod records;
