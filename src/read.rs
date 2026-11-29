@@ -260,7 +260,17 @@ fn in_range(date: Option<&str>, range: &RangeArgs) -> bool {
 
 fn fetch(reader: &mut Reader, source: &Source) -> Result<Vec<u8>, CliError> {
     match source {
-        Source::Section(s) => records::read_section(reader, s, &crate::time::now_rfc3339()).map(|b| b.bytes),
+        Source::Section(s) => {
+            let b = records::read_section(reader, s, &crate::time::now_rfc3339())?;
+            // A transcript missing a thread is not saved as if whole.
+            match b.unreadable_threads.into_iter().next() {
+                Some(e) => Err(CliError::Upstream(format!(
+                    "a message thread would not read: {}",
+                    e.message()
+                ))),
+                None => Ok(b.bytes),
+            }
+        }
         Source::File(d) => records::fetch_file(reader, d).map(|(b, _)| b),
     }
 }

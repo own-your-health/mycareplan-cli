@@ -92,7 +92,7 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 | `orgs list\|add\|remove` | The practices (`org-list/v1`) |
 | `auth login\|status\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself |
 | `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
-| `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
+| `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every other list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
 | `documents list` | The lists, then the signed documents, newest first (`document-list/v1`); `--since`, `--until`, `--limit` |
 | `documents download <ID> [-o <FILE>\|-]`, `--all [-o <DIR>]` | Save one or every one (`document-download/v1`, `document-download-batch/v1`); alias `get` |
 | `api GET <PATH>` | One read on the API as the profile; the answer as the API sends it |
@@ -103,8 +103,10 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 
 Past appointments become FHIR `Encounter`s and vitals of known kinds become
 `Observation`s with LOINC codes. The messages are one plain-text transcript.
-Every list is also kept whole as the API answers it, so a row that does not
-map is not lost.
+Every list except the messages is also kept whole as the API answers it, so
+an appointment or vitals row that does not map is not lost. The messages are
+kept only as the transcript, with each message's attachments counted, not
+exported.
 
 ## Where things are kept
 

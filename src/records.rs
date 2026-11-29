@@ -186,6 +186,12 @@ pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result
         }
         "message-threads" => {
             let threads = reader.get_json(&s.path)?;
+            if list_in(&threads).is_none() {
+                return Err(
+                    CliError::Upstream("the threads answer is not a list mycareplan knows".into())
+                        .with_remedy("docs/api.md, \"Reading\""),
+                );
+            }
             let mut pages = Vec::new();
             let mut unreadable = Vec::new();
             for tid in thread_ids(&threads) {
@@ -195,7 +201,7 @@ pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result
                     Err(e) => unreadable.push(e),
                 }
             }
-            let text = crate::mapping::transcript(&threads, &pages, pulled_at);
+            let text = crate::mapping::transcript(&threads, &pages, unreadable.len(), pulled_at);
             Ok(SectionBody {
                 answer: threads,
                 bytes: text.into_bytes(),
@@ -272,7 +278,12 @@ pub fn thread_messages(reader: &mut Reader, thread_id: &str) -> Result<Value, Cl
         let v = reader.get_json(&format!(
             "/api/messaging/threads/{thread_id}/messages?count={PAGE}&dir=desc&order=createdAt&page={page}"
         ))?;
-        let n = list_in(&v).map_or(0, Vec::len);
+        let n = list_in(&v)
+            .ok_or_else(|| {
+                CliError::Upstream("a message page holds no list mycareplan knows".into())
+                    .with_remedy("docs/api.md, \"Reading\"")
+            })?
+            .len();
         all.push(v);
         if n < PAGE as usize {
             return Ok(Value::Array(all));

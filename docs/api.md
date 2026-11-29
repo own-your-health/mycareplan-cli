@@ -91,7 +91,10 @@ The two documents lists name the same files by the same `href`;
 - a `DocumentReference` and `Binary` per list (`appointments`, `vitals`,
   `signed-documents`, `documents-<clinicId>`), each the API's answer kept
   whole as JSON, and `message-threads`, a plain-text transcript of every
-  thread, oldest message first, with who wrote each;
+  thread, oldest message first, with who wrote each (the messages are kept
+  only there; attachments are counted, not exported). A threads answer or
+  message page in a shape mycareplan does not know is an error, not an
+  empty transcript;
 - a `DocumentReference` and `Binary` per signed document's PDF
   (`doc-<attachmentId>`).
 

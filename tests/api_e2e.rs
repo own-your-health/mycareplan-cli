@@ -332,6 +332,30 @@ fn the_export_streams_the_lists_and_the_files() {
 }
 
 #[test]
+fn threads_in_an_unknown_shape_are_a_skip_not_an_empty_transcript() {
+    let env = signed_in();
+    env.mock.set(|s| s.odd_threads = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        l.iter()
+            .all(|v| !(v["resourceType"] == "Binary" && v["id"] == "message-threads")),
+        "no transcript"
+    );
+    let skips = trailer["skipped"].as_array().expect("skips");
+    assert!(
+        skips
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "section_unreadable"),
+        "{trailer}"
+    );
+    env.read(&["documents", "download", "message-threads", "-o", "-"])
+        .assert()
+        .code(5);
+}
+
+#[test]
 fn a_file_that_will_not_download_is_a_skip() {
     let env = signed_in();
     env.mock.set(|s| s.broken_file = true);
@@ -363,6 +387,14 @@ fn since_bounds_the_files() {
     // The 2005 visit and vitals are before --since.
     assert_eq!(count(&l, "Encounter"), 0);
     assert_eq!(count(&l, "Observation"), 0);
+    // On their own day they are kept.
+    let out = env
+        .read(&["records", "export", "--ndjson", "--since", "2005-03-18"])
+        .assert()
+        .success();
+    let l = lines(&out);
+    assert_eq!(count(&l, "Encounter"), 1);
+    assert_eq!(count(&l, "Observation"), 2);
 }
 
 #[test]

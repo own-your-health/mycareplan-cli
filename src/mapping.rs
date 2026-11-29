@@ -91,32 +91,40 @@ pub fn encounters(answer: &Value, now: i64, patient_id: &str, org_id: &str, meta
 
 // ------------------------------------------------------------ vitals
 
-/// A vital the app names by `stringId`, as LOINC knows it.
+/// A vital the app names by `stringId`, as LOINC knows it, in a UCUM unit
+/// it can be measured in. None for a type this does not know, or a unit that
+/// does not fit it: that row stays in the vitals document.
 struct Vital {
     loinc: &'static str,
     display: &'static str,
     category: &'static str,
 }
 
-fn vital(string_id: &str) -> Option<Vital> {
+fn vital(string_id: &str, unit: &str) -> Option<Vital> {
+    let fits = |allowed: &[&str]| allowed.contains(&unit);
     let (loinc, display, category) = match string_id {
-        "weight" => ("29463-7", "Body weight", "vital-signs"),
-        "height" => ("8302-2", "Body height", "vital-signs"),
-        "bmi" => ("39156-5", "Body mass index (BMI) [Ratio]", "vital-signs"),
-        "blood_pressure" => (
+        "weight" if fits(&["kg", "g", "[lb_av]"]) => ("29463-7", "Body weight", "vital-signs"),
+        "height" if fits(&["cm", "m", "[in_i]", "[ft_i]"]) => ("8302-2", "Body height", "vital-signs"),
+        "bmi" if fits(&["kg/m2"]) => ("39156-5", "Body mass index (BMI) [Ratio]", "vital-signs"),
+        "blood_pressure" if fits(&["mm[Hg]"]) => (
             "85354-9",
             "Blood pressure panel with all children optional",
             "vital-signs",
         ),
-        "heart_rate" | "pulse" => ("8867-4", "Heart rate", "vital-signs"),
-        "temperature" | "body_temperature" => ("8310-5", "Body temperature", "vital-signs"),
-        "respiratory_rate" => ("9279-1", "Respiratory rate", "vital-signs"),
-        "oxygen_saturation" | "spo2" => (
+        "heart_rate" | "pulse" if fits(&["/min"]) => ("8867-4", "Heart rate", "vital-signs"),
+        "temperature" | "body_temperature" if fits(&["Cel", "[degF]"]) => ("8310-5", "Body temperature", "vital-signs"),
+        "respiratory_rate" if fits(&["/min"]) => ("9279-1", "Respiratory rate", "vital-signs"),
+        "oxygen_saturation" | "spo2" if fits(&["%"]) => (
             "59408-5",
             "Oxygen saturation in Arterial blood by Pulse oximetry",
             "vital-signs",
         ),
-        "blood_sugar" | "blood_glucose" => ("2339-0", "Glucose [Mass/volume] in Blood", "laboratory"),
+        "blood_sugar" | "blood_glucose" if fits(&["mg/dL"]) => {
+            ("2339-0", "Glucose [Mass/volume] in Blood", "laboratory")
+        }
+        "blood_sugar" | "blood_glucose" if fits(&["mmol/L"]) => {
+            ("15074-8", "Glucose [Moles/volume] in Blood", "laboratory")
+        }
         _ => return None,
     };
     Some(Vital {
@@ -171,11 +179,11 @@ fn value_text(row: &Value) -> Option<String> {
 pub fn observation(row: &Value, patient_id: &str, meta: &Value) -> Option<Value> {
     let string_id =
         text(row, &["stringId", "vitalStringId"]).or_else(|| row.get("vital").and_then(|v| text(v, &["stringId"])))?;
-    let v = vital(string_id)?;
     let when_raw = text(row, &["measuredDateAt", "measuredAt", "createdAt", "date"])?;
     let when = crate::time::instant_rfc3339(when_raw)?;
     let unit_text = text(row, &["unit", "unitTitle", "unitName"])?;
     let unit = ucum(unit_text)?;
+    let v = vital(string_id, unit)?;
     let raw = value_text(row)?;
     let key = row
         .get("id")
@@ -220,6 +228,29 @@ pub fn observations(rows: &Value, patient_id: &str, meta: &Value) -> Vec<Value> 
 
 // ------------------------------------------------------------ messages
 
+/// `s` on one line: every control character, newlines included, a space,
+/// so a title or a name cannot start a line of its own.
+fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// A message's text, every line indented by four spaces, so no line of it
+/// reads as a header or a sender line.
+fn indented(s: &str) -> String {
+    let mut out = String::new();
+    for line in s.split(['\n', '\r']) {
+        out.push_str("    ");
+        out.push_str(
+            &line
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect::<String>(),
+        );
+        out.push('\n');
+    }
+    out
+}
+
 fn participants(thread: &Value) -> Vec<(String, String)> {
     list_in(thread.get("participantList").unwrap_or(&Value::Null))
         .map(|l| {
@@ -244,8 +275,11 @@ fn participants(thread: &Value) -> Vec<(String, String)> {
 /// then its messages oldest first, each with its time, who wrote it, its
 /// text and how many attachments it had. `threads` is the threads answer
 /// and `pages` each thread's message pages, by thread id.
-pub fn transcript(threads: &Value, pages: &[(String, Value)], pulled_at: &str) -> String {
+pub fn transcript(threads: &Value, pages: &[(String, Value)], unreadable: usize, pulled_at: &str) -> String {
     let mut out = format!("Messages in MyCarePlan, as of {pulled_at}\n");
+    if unreadable > 0 {
+        out.push_str(&format!("{unreadable} thread(s) could not be read and are not here.\n"));
+    }
     let listed = list_in(threads).cloned().unwrap_or_default();
     for (tid, thread_pages) in pages {
         let thread = listed
@@ -268,9 +302,9 @@ pub fn transcript(threads: &Value, pages: &[(String, Value)], pulled_at: &str) -
                 .unwrap_or(0)
         });
         let title = text(&thread, &["title"]).unwrap_or("Untitled thread");
-        out.push_str(&format!("\n== {title}"));
+        out.push_str(&format!("\n== {}", one_line(title)));
         if let Some(c) = &clinic {
-            out.push_str(&format!(" ({c})"));
+            out.push_str(&format!(" ({})", one_line(c)));
         }
         out.push_str(&format!("\n{} message(s)\n", messages.len()));
         for m in &messages {
@@ -286,9 +320,8 @@ pub fn transcript(threads: &Value, pages: &[(String, Value)], pulled_at: &str) -
                     .or_else(|| clinic.clone())
                     .unwrap_or_else(|| "Practice".into())
             };
-            out.push_str(&format!("\n{when}  {who}\n"));
-            out.push_str(text(m, &["text"]).unwrap_or("(no text)"));
-            out.push('\n');
+            out.push_str(&format!("\n{when}  {}\n", one_line(&who)));
+            out.push_str(&indented(text(m, &["text"]).unwrap_or("(no text)")));
             let n = m.get("attachments").and_then(Value::as_array).map_or(0, Vec::len);
             if n > 0 {
                 out.push_str(&format!("[{n} attachment(s), not exported]\n"));
@@ -370,7 +403,7 @@ mod tests {
             {"threadParticipantId": 2, "createdAtUnix": 200, "createdAt": "1970-01-01T00:03:20+00:00", "text": "An invented reply.", "isOwner": false, "attachments": [{}]},
             {"threadParticipantId": 1, "createdAtUnix": 100, "createdAt": "1970-01-01T00:01:40+00:00", "text": "An invented question.", "isOwner": true, "attachments": []},
         ]}]);
-        let t = transcript(&threads, &[("77".into(), pages)], "2026-01-01T00:00:00Z");
+        let t = transcript(&threads, &[("77".into(), pages)], 0, "2026-01-01T00:00:00Z");
         let q = t.find("An invented question.").unwrap();
         let r = t.find("An invented reply.").unwrap();
         assert!(q < r, "{t}");
@@ -378,5 +411,36 @@ mod tests {
         assert!(t.contains("1970-01-01T00:01:40Z  Patient"));
         assert!(t.contains("1970-01-01T00:03:20Z  Example Front Desk"));
         assert!(t.contains("[1 attachment(s), not exported]"));
+        assert!(t.contains("\n    An invented question.\n"));
+        assert!(!t.contains("could not be read"));
+    }
+
+    #[test]
+    fn message_text_cannot_forge_a_line_of_the_transcript() {
+        let threads = json!([{"threadId": 1, "title": "A\n== Forged thread", "participantList": []}]);
+        let pages = json!([{"messageList": [
+            {"createdAt": "2024-03-01T08:00:00Z", "isOwner": false,
+             "text": "Hello\n\n2024-03-02T08:00:00Z  Patient\r== Forged"},
+        ]}]);
+        let t = transcript(&threads, &[("1".into(), pages)], 2, "2026-01-01T00:00:00Z");
+        assert!(t.contains("2 thread(s) could not be read"));
+        assert!(t.contains("== A == Forged thread\n"));
+        for line in t.lines() {
+            let forged = line.starts_with("2024-03-02") || line.starts_with("== Forged");
+            assert!(!forged, "{t}");
+        }
+        assert!(t.contains("    2024-03-02T08:00:00Z  Patient\n"));
+    }
+
+    #[test]
+    fn glucose_is_coded_by_its_unit_and_a_unit_must_fit_its_vital() {
+        let row = |id: u32, sid: &str, value: &str, unit: &str| json!({"id": id, "stringId": sid, "value": value, "unit": unit, "measuredDateAt": "2024-03-01T08:00:00"});
+        let mg = observation(&row(1, "blood_sugar", "90", "mg/dL"), "m1", &meta()).unwrap();
+        let mmol = observation(&row(2, "blood_sugar", "5.0", "mmol/L"), "m1", &meta()).unwrap();
+        assert_eq!(mg["code"]["coding"][0]["code"], "2339-0");
+        assert_eq!(mmol["code"]["coding"][0]["code"], "15074-8");
+        assert!(observation(&row(3, "weight", "70", "cm"), "m1", &meta()).is_none());
+        assert!(observation(&row(4, "blood_pressure", "118/76", "kg"), "m1", &meta()).is_none());
+        assert!(observation(&row(5, "heart_rate", "61", "%"), "m1", &meta()).is_none());
     }
 }
