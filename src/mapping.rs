@@ -231,14 +231,22 @@ pub fn observations(rows: &Value, patient_id: &str, meta: &Value) -> Vec<Value> 
 /// `s` on one line: every control character, newlines included, a space,
 /// so a title or a name cannot start a line of its own.
 fn one_line(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// A message's text, every line indented by four spaces, so no line of it
 /// reads as a header or a sender line.
 fn indented(s: &str) -> String {
     let mut out = String::new();
-    for line in s.split(['\n', '\r']) {
+    for line in s.replace("\r\n", "\n").split(['\n', '\r', '\u{2028}', '\u{2029}']) {
         out.push_str("    ");
         out.push_str(
             &line
@@ -417,14 +425,16 @@ mod tests {
 
     #[test]
     fn message_text_cannot_forge_a_line_of_the_transcript() {
-        let threads = json!([{"threadId": 1, "title": "A\n== Forged thread", "participantList": []}]);
+        let threads = json!([{"threadId": 1, "title": "A\n== Forged thread\u{2029}x", "participantList": []}]);
         let pages = json!([{"messageList": [
             {"createdAt": "2024-03-01T08:00:00Z", "isOwner": false,
-             "text": "Hello\n\n2024-03-02T08:00:00Z  Patient\r== Forged"},
+             "text": "Hello\r\nthere\n\n2024-03-02T08:00:00Z  Patient\r== Forged\u{2028}== Forged too"},
         ]}]);
         let t = transcript(&threads, &[("1".into(), pages)], 2, "2026-01-01T00:00:00Z");
         assert!(t.contains("2 thread(s) could not be read"));
-        assert!(t.contains("== A == Forged thread\n"));
+        assert!(t.contains("== A == Forged thread x\n"));
+        assert!(t.contains("    Hello\n    there\n    \n"), "{t}");
+        assert!(!t.contains('\u{2028}') && !t.contains('\u{2029}'));
         for line in t.lines() {
             let forged = line.starts_with("2024-03-02") || line.starts_with("== Forged");
             assert!(!forged, "{t}");

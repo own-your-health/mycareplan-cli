@@ -264,10 +264,18 @@ fn fetch(reader: &mut Reader, source: &Source) -> Result<Vec<u8>, CliError> {
             let b = records::read_section(reader, s, &crate::time::now_rfc3339())?;
             // A transcript missing a thread is not saved as if whole.
             match b.unreadable_threads.into_iter().next() {
-                Some(e) => Err(CliError::Upstream(format!(
-                    "a message thread would not read: {}",
-                    e.message()
-                ))),
+                Some(e) => {
+                    let remedy = e.remedy().map(str::to_string).unwrap_or_else(|| {
+                        format!(
+                            "retry; `{} records export` writes the other threads and names the missing one as a skip",
+                            crate::cli::BIN
+                        )
+                    });
+                    Err(
+                        CliError::Upstream(format!("a message thread would not read: {}", e.message()))
+                            .with_remedy(remedy),
+                    )
+                }
                 None => Ok(b.bytes),
             }
         }

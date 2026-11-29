@@ -186,9 +186,13 @@ pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result
         }
         "message-threads" => {
             let threads = reader.get_json(&s.path)?;
-            if list_in(&threads).is_none() {
+            let listed = list_in(&threads).map(Vec::len).ok_or_else(|| {
+                CliError::Upstream("the threads answer is not a list mycareplan knows".into())
+                    .with_remedy("docs/api.md, \"Reading\"")
+            })?;
+            if thread_ids(&threads).len() < listed {
                 return Err(
-                    CliError::Upstream("the threads answer is not a list mycareplan knows".into())
+                    CliError::Upstream("a thread in the threads answer has no id mycareplan knows".into())
                         .with_remedy("docs/api.md, \"Reading\""),
                 );
             }

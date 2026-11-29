@@ -356,6 +356,58 @@ fn threads_in_an_unknown_shape_are_a_skip_not_an_empty_transcript() {
 }
 
 #[test]
+fn a_thread_that_will_not_read_is_a_skip_and_fails_its_download() {
+    use base64::Engine;
+    let env = signed_in();
+    env.mock.set(|s| s.odd_messages = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        trailer["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "thread_unreadable"),
+        "{trailer}"
+    );
+    let bin = l
+        .iter()
+        .find(|v| v["resourceType"] == "Binary" && v["id"] == "message-threads")
+        .unwrap();
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(bin["data"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(text.contains("1 thread(s) could not be read"), "{text}");
+    let dir = tmp();
+    let file = dir.join("threads.txt");
+    env.read(&["documents", "download", "message-threads", "-o", file.to_str().unwrap()])
+        .assert()
+        .code(5);
+    assert!(!file.exists(), "a partial transcript is not saved");
+}
+
+#[test]
+fn a_thread_without_an_id_is_a_skip() {
+    let env = signed_in();
+    env.mock.set(|s| s.idless_thread = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        trailer["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "section_unreadable"),
+        "{trailer}"
+    );
+}
+
+#[test]
 fn a_file_that_will_not_download_is_a_skip() {
     let env = signed_in();
     env.mock.set(|s| s.broken_file = true);
