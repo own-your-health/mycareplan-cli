@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "mycareplan-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",

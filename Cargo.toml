@@ -1,7 +1,7 @@
 [package]
 name = "mycareplan-cli"
 description = "Unofficial read-only CLI that downloads a patient's own records from Qure4u's MyCarePlan patient app, as white-labeled by a medical practice (health-records/v1)."
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # pk-cli-auth's vault lock uses File::try_lock (1.89).
 rust-version = "1.89"

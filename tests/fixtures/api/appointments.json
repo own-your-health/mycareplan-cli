@@ -1,1 +1,1 @@
-[]
+[{"appointmentId":501,"appointmentStartAt":"2005-03-18T14:00:00","timezone":"America/New_York","doctorName":"Dr. Example","doctorImage":"","appointmentTitle":"Example visit","clinicName":"Example Family Clinic","isVideoAppointment":false},{"appointmentId":502,"appointmentStartAt":"2999-01-01T14:00:00","timezone":"America/New_York","doctorName":"Dr. Example","doctorImage":"","appointmentTitle":"Example follow-up","clinicName":"Example Family Clinic","isVideoAppointment":true}]

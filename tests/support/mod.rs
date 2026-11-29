@@ -43,6 +43,12 @@ pub struct State {
     pub broken_file: bool,
     /// Every password grant fails with a server error.
     pub sign_in_broken: bool,
+    /// Thread 77's messages come in a shape mycareplan does not know.
+    pub odd_messages: bool,
+    /// The threads answer holds a thread with no id.
+    pub idless_thread: bool,
+    /// The threads answer comes in a shape mycareplan does not know.
+    pub odd_threads: bool,
     /// Grant tokens that last this many seconds.
     pub expires_in: u64,
 }
@@ -285,7 +291,10 @@ fn handle(mut stream: TcpStream, shared: &Mutex<State>) {
                 "/api/user/account" => fixture("api/account.json"),
                 "/api/current-user-clinics" => fixture("api/clinics.json"),
                 "/api/appointments" => fixture("api/appointments.json"),
+                "/api/messaging/threads" if state.odd_threads => r#"{"unexpected":true}"#.to_string(),
+                "/api/messaging/threads" if state.idless_thread => r#"[{"title":"Example"}]"#.to_string(),
                 "/api/messaging/threads" => fixture("api/threads.json"),
+                "/api/messaging/threads/77/messages" if state.odd_messages => r#"{"unexpected":true}"#.to_string(),
                 "/api/messaging/threads/77/messages" => fixture("api/messages.json"),
                 "/api/chart-vitals" => fixture("api/chart-vitals.json"),
                 r if r == format!("/api/vitals/users/{uid}/values/table") => {

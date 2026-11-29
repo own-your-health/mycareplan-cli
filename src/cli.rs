@@ -55,8 +55,9 @@ pub enum Command {
     /// The patient's records as a records-stream/v1 NDJSON stream.
     #[command(subcommand)]
     Records(RecordsCmd),
-    /// What the app shows, each list as a JSON file, and the documents the
-    /// patient signed, as PDFs (documents/v1).
+    /// What the app shows, each list as a JSON file (the messages as a text
+    /// transcript), and the documents the patient signed, as PDFs
+    /// (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
     /// One read of MyCarePlan's API as --profile and --org, printed as the
@@ -187,8 +188,10 @@ pub enum PatientsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum RecordsCmd {
-    /// Everything the app shows, each list a JSON DocumentReference with its
-    /// Binary, and each signed document's PDF, as records-stream/v1: on
+    /// Everything the app shows: past appointments as Encounters, known
+    /// vitals as Observations, each list a DocumentReference with its Binary
+    /// (JSON; the messages a text transcript), and each signed document's
+    /// PDF, as records-stream/v1: on
     /// stdout with --ndjson (what `medrec import --from mycareplan` reads),
     /// or to DIR/records.ndjson with -o (test servers only).
     Export(ExportArgs),
@@ -202,8 +205,9 @@ pub struct ExportArgs {
     /// patient, so this only checks it.
     #[arg(long, value_name = "ID")]
     pub patient: Option<String>,
-    /// Only signed documents dated on or after this day (YYYY-MM-DD). The
-    /// lists are always written: each is the list as of today.
+    /// Only signed documents, Encounters and Observations dated on or after
+    /// this day (YYYY-MM-DD). The lists are always written: each is the list
+    /// as of today.
     #[arg(long, value_name = "YYYY-MM-DD")]
     pub since: Option<String>,
     /// Write the stream to stdout.

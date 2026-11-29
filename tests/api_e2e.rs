@@ -283,23 +283,41 @@ fn the_export_streams_the_lists_and_the_files() {
             .unwrap(),
         PDF
     );
-    // The messages list holds the thread's messages.
+    // The messages are a transcript, oldest first.
     let messages = l
         .iter()
         .find(|v| v["resourceType"] == "Binary" && v["id"] == "message-threads")
         .unwrap();
-    let body = base64::engine::general_purpose::STANDARD
-        .decode(messages["data"].as_str().unwrap())
-        .unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["messages"][0]["threadId"], "77");
-    assert_eq!(
-        body["messages"][0]["messages"][0]["messageList"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+    assert_eq!(messages["contentType"], "text/plain");
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(messages["data"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let (q, r) = (
+        text.find("An invented question.").unwrap(),
+        text.find("An invented reply.").unwrap(),
     );
+    assert!(q < r, "{text}");
+    assert!(text.contains("Example Front Desk"), "{text}");
+    let threads_ref = l
+        .iter()
+        .find(|v| v["resourceType"] == "DocumentReference" && v["id"] == "message-threads")
+        .unwrap();
+    assert_eq!(threads_ref["content"][0]["attachment"]["contentType"], "text/plain");
+    // The past appointment is an Encounter; the future one stays in the list.
+    assert_eq!(count(&l, "Encounter"), 1);
+    let enc = l.iter().find(|v| v["resourceType"] == "Encounter").unwrap();
+    assert_eq!(enc["id"], "appt-501");
+    assert_eq!(enc["subject"]["reference"], format!("Patient/{pid}"));
+    assert_eq!(enc["period"]["start"], "2005-03-18T14:00:00Z");
+    // Both vitals are Observations; the clinic's is performed by it.
+    assert_eq!(count(&l, "Observation"), 2);
+    let bp = l.iter().find(|v| v["id"] == "vital-602").unwrap();
+    assert_eq!(bp["code"]["coding"][0]["code"], "85354-9");
+    assert_eq!(bp["component"][0]["valueQuantity"]["value"], 111.0);
+    assert_eq!(bp["performer"][0]["display"], "Example Family Clinic");
     let vitals = l
         .iter()
         .find(|v| v["resourceType"] == "Binary" && v["id"] == "vitals")
@@ -310,7 +328,83 @@ fn the_export_streams_the_lists_and_the_files() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(vitals.as_array().unwrap().len(), 1);
+    assert_eq!(vitals.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn threads_in_an_unknown_shape_are_a_skip_not_an_empty_transcript() {
+    let env = signed_in();
+    env.mock.set(|s| s.odd_threads = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        l.iter()
+            .all(|v| !(v["resourceType"] == "Binary" && v["id"] == "message-threads")),
+        "no transcript"
+    );
+    let skips = trailer["skipped"].as_array().expect("skips");
+    assert!(
+        skips
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "section_unreadable"),
+        "{trailer}"
+    );
+    env.read(&["documents", "download", "message-threads", "-o", "-"])
+        .assert()
+        .code(5);
+}
+
+#[test]
+fn a_thread_that_will_not_read_is_a_skip_and_fails_its_download() {
+    use base64::Engine;
+    let env = signed_in();
+    env.mock.set(|s| s.odd_messages = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        trailer["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "thread_unreadable"),
+        "{trailer}"
+    );
+    let bin = l
+        .iter()
+        .find(|v| v["resourceType"] == "Binary" && v["id"] == "message-threads")
+        .unwrap();
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(bin["data"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(text.contains("1 thread(s) could not be read"), "{text}");
+    let dir = tmp();
+    let file = dir.join("threads.txt");
+    env.read(&["documents", "download", "message-threads", "-o", file.to_str().unwrap()])
+        .assert()
+        .code(5);
+    assert!(!file.exists(), "a partial transcript is not saved");
+}
+
+#[test]
+fn a_thread_without_an_id_is_a_skip() {
+    let env = signed_in();
+    env.mock.set(|s| s.idless_thread = true);
+    let out = env.read(&["records", "export", "--ndjson"]).assert().success();
+    let l = lines(&out);
+    let trailer = l.last().unwrap();
+    assert!(
+        trailer["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "message-threads" && s["code"] == "section_unreadable"),
+        "{trailer}"
+    );
 }
 
 #[test]
@@ -342,6 +436,17 @@ fn since_bounds_the_files() {
         .count();
     assert_eq!(pdfs, 1);
     assert_eq!(count(&l, "DocumentReference"), 6);
+    // The 2005 visit and vitals are before --since.
+    assert_eq!(count(&l, "Encounter"), 0);
+    assert_eq!(count(&l, "Observation"), 0);
+    // On their own day they are kept.
+    let out = env
+        .read(&["records", "export", "--ndjson", "--since", "2005-03-18"])
+        .assert()
+        .success();
+    let l = lines(&out);
+    assert_eq!(count(&l, "Encounter"), 1);
+    assert_eq!(count(&l, "Observation"), 2);
 }
 
 #[test]
