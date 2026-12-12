@@ -14,7 +14,7 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   under the web app's OAuth client, and GET requests with the access token.
   `mycareplan api` is held to GET, under the API's root, checked before
   anything is sent.
-- Stores one vault entry per profile and practice, `<profile>/<org>`: the
+- Stores one vault entry per profile and practice, `<storage name>/<org>`: the
   user name, the password, the web app's OAuth client, the access and
   refresh tokens, when the access token ends, and two times. The vault
   (`pk_cli_auth::vault`) is encrypted owner-only files under
@@ -22,9 +22,19 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   `piekstra.mycareplan`, account `vault-key`). A secret never goes on a
   command line or into a log, and no error quotes an answer's body; a refused
   sign-in names the OAuth error code alone.
-- The config file (`0600`) holds the profile names and the practices' API
+- The config file (`0600`) holds the profile names, their storage names and the practices' API
   addresses: no secret, no user name, no record.
-- `auth logout`, `profiles remove` and `auth reset` remove what they name.
+- Every write and removal of a sign-in holds one lock,
+  `~/.config/mycareplan/token-refresh.lock`. A command stores a renewed sign-in only
+  over the one it started with.
+- `auth logout` and `profiles remove` remove what they name and need no vault
+  key. With the keychain out of reach both stop with nothing removed. `auth
+  reset` removes every sign-in and the vault key, for every `--config`, since
+  all of them share the vault. `profiles leftovers` lists what is kept under a
+  storage name that no profile in the config has, and `--remove` deletes it
+  after asking. MyCarePlan is not told of a removal.
+- A keychain dialog that is denied stops `auth login` before the password is
+  read, with nothing changed. While it is open, the command waits.
 
 ## What mycareplan never does
 

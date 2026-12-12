@@ -33,6 +33,7 @@ pub struct State {
     pub refresh_grants: usize,
     /// Every request line, in order.
     pub requests: Vec<String>,
+    pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
     /// Every request's Authorization header, in order (`-` for none).
     pub auth_headers: Vec<String>,
     /// Refuse every refresh token.
@@ -70,7 +71,8 @@ impl Mock {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                handle(stream, &shared);
+                let shared = shared.clone();
+                std::thread::spawn(move || handle(stream, &shared));
             }
         });
         Mock {
@@ -94,6 +96,13 @@ impl Mock {
 
     pub fn refresh_grants(&self) -> usize {
         self.state.lock().unwrap().refresh_grants
+    }
+
+    /// What another mycareplan does while the next request is being answered. It runs
+    /// on the mock's thread, where a failed assertion fails no test: send what it
+    /// found back.
+    pub fn meanwhile(&self, change: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().meanwhile = Some(Box::new(change));
     }
 
     pub fn requests(&self) -> Vec<String> {
@@ -224,6 +233,10 @@ fn grant(state: &mut State) -> String {
 
 fn handle(mut stream: TcpStream, shared: &Mutex<State>) {
     let Some(req) = read_request(&mut stream) else { return };
+    let meanwhile = shared.lock().unwrap().meanwhile.take();
+    if let Some(change) = meanwhile {
+        change();
+    }
     let mut state = shared.lock().unwrap();
     state.requests.push(format!("{} {}", req.method, req.path));
     state

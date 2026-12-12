@@ -4,11 +4,25 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use pk_cli_config::profile::command::ProfilesWithoutAdopt;
+use pk_cli_config::profile::{FlagHelp, ProfileFlag};
 use pk_cli_core::CommonArgs;
 use pk_cli_secrets::{OpArgs, SecretSourceArgs};
 use pk_cli_selfupdate::SelfUpdateArgs;
 
 pub const BIN: &str = "mycareplan";
+
+/// What `--profile`'s help says.
+pub struct Help;
+
+impl FlagHelp for Help {
+    const ABOUT: &'static str =
+        "The login to use, one per person's MyCarePlan account. Every command that uses a sign-in \
+                                 (auth, patients, records, documents, api) requires it, except \
+                                 `auth reset`, which covers every profile; `auth reset` and the other commands \
+                                 refuse it. There is no default.";
+    const SIGN_IN: &'static str = "auth login --profile <NAME> --org <PRACTICE> --username <NAME> --stdin";
+}
 
 /// A patient's own records from Qure4u's MyCarePlan app (which practices
 /// brand as their own CarePlan app), read as the signed-in account.
@@ -23,15 +37,8 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Read as this profile: one login, added with `mycareplan profiles add
-    /// <NAME>`. There is no default profile.
-    #[arg(long, global = true, env = "MYCAREPLAN_PROFILE", value_name = "NAME")]
-    pub profile: Option<String>,
-
-    /// Whether --profile was given as a flag rather than through
-    /// MYCAREPLAN_PROFILE (`source::given_on_line`).
-    #[arg(skip)]
-    pub profile_flag: bool,
+    #[command(flatten)]
+    pub profile: ProfileFlag<Help>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -42,10 +49,11 @@ pub enum Command {
     /// The MyCarePlan sign-in: one per --profile and --org.
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// The logins: one profile per person's MyCarePlan account
-    /// (profile-list/v1).
+    /// The logins: one profile per person's MyCarePlan account: list,
+    /// add, rename and remove them, and list what no profile has
+    /// (profile-list/v1, profile-change/v1, profile-leftovers/v1).
     #[command(subcommand)]
-    Profiles(ProfilesCmd),
+    Profiles(ProfilesWithoutAdopt),
     /// The practices, each by a name of your own (org-list/v1).
     #[command(subcommand)]
     Orgs(OrgsCmd),
@@ -79,7 +87,7 @@ pub enum Command {
 #[derive(Args, Debug, Clone)]
 pub struct OrgArg {
     /// A practice added with `mycareplan orgs add <NAME>`.
-    #[arg(long, env = "MYCAREPLAN_ORG", value_name = "NAME")]
+    #[arg(long, value_name = "NAME")]
     pub org: Option<String>,
 }
 
@@ -102,8 +110,9 @@ pub enum AuthCmd {
     /// --org (auth-logout/v1).
     Logout(OrgArg),
     /// Remove every stored sign-in and the vault's key from the keychain
-    /// (auth-reset/v1): the way out when the key is lost or damaged. Asks
-    /// first; without a terminal it needs --force (exit 6).
+    /// (auth-reset/v1): the way out when the key is lost. Every --config shares
+    /// the one vault, so the sign-ins of the others go too. Asks first; without
+    /// a terminal it needs --force (exit 6).
     Reset {
         /// Do not ask.
         #[arg(long)]
@@ -134,24 +143,6 @@ pub struct LoginCmd {
     /// Replace a sign-in already stored for the profile and practice.
     #[arg(long)]
     pub overwrite: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ProfilesCmd {
-    /// The configured profiles, by name (profile-list/v1).
-    #[command(visible_alias = "ls")]
-    List,
-    /// Add a profile: 1 to 32 lowercase letters, digits, `-` or `_`,
-    /// starting with a letter or a digit (profile-add/v1).
-    Add { name: String },
-    /// Remove a profile with every sign-in stored for it (profile-remove/v1).
-    /// Asks first; without a terminal it needs --force (exit 6).
-    Remove {
-        name: String,
-        /// Do not ask.
-        #[arg(long)]
-        force: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]

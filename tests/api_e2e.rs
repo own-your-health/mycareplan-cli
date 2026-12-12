@@ -45,9 +45,9 @@ impl Env {
         let mut cmd = support_bin::command();
         cmd.env("MYCAREPLAN_KEYCHAIN_SERVICE", "piekstra.mycareplan.hermetic-tests")
             .env("XDG_CONFIG_HOME", &self.config)
-            .env("MYCAREPLAN_TEST_API_ROOT", &self.mock.root)
-            .env_remove("MYCAREPLAN_PROFILE")
-            .env_remove("MYCAREPLAN_ORG");
+            // A config write takes its lock under HOME.
+            .env("HOME", self.config.join("home"))
+            .env("MYCAREPLAN_TEST_API_ROOT", &self.mock.root);
         cmd
     }
 
@@ -548,3 +548,190 @@ fn reading_commands_need_a_profile_and_a_practice() {
 }
 
 use predicates::prelude::*;
+
+/// A run that started with one sign-in never writes over a newer one, which
+/// can be another account's, and a profile that was removed and added again
+/// gets nothing.
+#[test]
+fn a_read_never_writes_over_a_newer_sign_in() {
+    let w = signed_in();
+    let who = ["--profile", "home", "--org", "clinic"];
+    let status = || -> Value {
+        let out = w.cmd().args(["auth", "status", "--json"]).args(who).assert().success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let read = ["api", "GET", "/api/user/account"];
+    let before = status()["signed_in_at"].clone();
+    // The password is read from a variable: the commands run while a read waits.
+    let mut commands = [w.cmd(), w.cmd()];
+    commands[0].args(["auth", "logout"]).args(who);
+    commands[1]
+        .env("MYCAREPLAN_E2E_PASSWORD", PASSWORD)
+        .args([
+            "auth",
+            "login",
+            "--username",
+            USERNAME,
+            "--from-env",
+            "MYCAREPLAN_E2E_PASSWORD",
+        ])
+        .args(who);
+    let (tell, codes) = std::sync::mpsc::channel();
+    w.mock.meanwhile(move || {
+        // A sign-in is told from another by when it was made, to the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        for mut c in commands {
+            let _ = tell.send(c.output().unwrap().status.code());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    });
+    w.cmd().args(read).args(who).assert().success();
+    assert_eq!(codes.iter().collect::<Vec<_>>(), [Some(0), Some(0)]);
+    let s = status();
+    assert_ne!(s["signed_in_at"], before, "{s}");
+    assert_eq!(s["signed_in_at"], s["used_at"], "the read wrote over it: {s}");
+
+    let mut commands = [w.cmd(), w.cmd()];
+    commands[0].args(["profiles", "remove", "home", "--force"]);
+    commands[1].args(["profiles", "add", "home"]);
+    let (tell, codes) = std::sync::mpsc::channel();
+    w.mock.meanwhile(move || {
+        for mut c in commands {
+            let _ = tell.send(c.output().unwrap().status.code());
+        }
+    });
+    w.cmd().args(read).args(who).assert().success();
+    assert_eq!(codes.iter().collect::<Vec<_>>(), [Some(0), Some(0)]);
+    assert_eq!(status()["credential_in_keychain"], false);
+}
+
+/// A sign-in whose profile was removed meanwhile stores nothing, also when one
+/// of its name was added again.
+#[test]
+fn a_sign_in_stores_nothing_for_a_profile_removed_meanwhile() {
+    for added_again in [false, true] {
+        let w = Env::new();
+        let mut commands = vec![w.cmd()];
+        commands[0].args(["profiles", "remove", "home", "--force"]);
+        if added_again {
+            commands.push(w.cmd());
+            commands[1].args(["profiles", "add", "home"]);
+        }
+        let (tell, codes) = std::sync::mpsc::channel();
+        w.mock.meanwhile(move || {
+            for mut c in commands {
+                let _ = tell.send(c.output().unwrap().status.code());
+            }
+        });
+        w.cmd()
+            .args(["auth", "login", "--username", USERNAME, "--stdin"])
+            .args(["--profile", "home", "--org", "clinic"])
+            .write_stdin(PASSWORD)
+            .assert()
+            .failure();
+        assert!(codes.iter().all(|c| c == Some(0)));
+        if !added_again {
+            w.cmd().args(["-q", "profiles", "add", "home"]).assert().success();
+        }
+        let out = w
+            .cmd()
+            .args(["auth", "status", "--json"])
+            .args(["--profile", "home", "--org", "clinic"])
+            .assert()
+            .success();
+        let s: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(s["credential_in_keychain"], false, "{s}");
+        let vault = std::fs::read_dir(w.config.join("mycareplan/vault"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        assert_eq!(
+            vault
+                .filter(|f| f.path().extension().is_some_and(|e| e == "pkv"))
+                .count(),
+            0
+        );
+    }
+}
+
+/// A read whose sign-in could not be put back went through all the same: its
+/// output and exit 0, with a warning.
+#[test]
+fn a_read_whose_sign_in_cannot_be_kept_succeeds_with_a_warning() {
+    let w = signed_in();
+    let read = || {
+        let args = [
+            "api",
+            "GET",
+            "/api/user/account",
+            "-q",
+            "--profile",
+            "home",
+            "--org",
+            "clinic",
+        ];
+        let out = w.cmd().args(args).assert().success().get_output().clone();
+        (out.stdout, String::from_utf8(out.stderr).unwrap())
+    };
+    let (normal, quiet) = read();
+    assert!(!quiet.contains("warning"), "{quiet}");
+    let config = w.config.join("mycareplan/config.json");
+    let kept = std::fs::read(&config).unwrap();
+    let broken = config.clone();
+    w.mock
+        .meanwhile(move || std::fs::write(&broken, "not a config").unwrap());
+    let (out, said) = read();
+    assert_eq!(out, normal);
+    assert_eq!(
+        said.matches("the sign-in's changes were not stored").count(),
+        1,
+        "{said}"
+    );
+    std::fs::write(&config, kept).unwrap();
+    assert_eq!(read().0, normal);
+}
+
+/// What v0.2.0 stored (`fixtures/written-by-v0.2.0.json`) is there with no
+/// sign-in and no new key. A rename moves none of it, and the config keeps the
+/// shape v0.2.0 reads until then.
+#[test]
+fn what_an_earlier_release_stored_works_without_a_new_sign_in() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let w = Env::new();
+    let old: Value = serde_json::from_str(include_str!("fixtures/written-by-v0.2.0.json")).unwrap();
+    let dir = w.config.join("mycareplan");
+    let vault = dir.join("vault");
+    std::fs::write(dir.join("config.json"), old["config"].to_string()).unwrap();
+    std::fs::create_dir_all(vault.join("test-keys")).unwrap();
+    std::fs::write(vault.join("test-keys/vault-key"), old["vault_key"].as_str().unwrap()).unwrap();
+    for (file, sealed) in old["vault"].as_object().unwrap() {
+        let bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+        std::fs::write(vault.join(file), bytes).unwrap();
+    }
+    let files = || {
+        let all = std::fs::read_dir(&vault).unwrap();
+        let mut all: Vec<_> = all.map(|f| f.unwrap().path()).filter(|p| p.is_file()).collect();
+        all.retain(|p| p.extension().is_some_and(|e| e == "pkv"));
+        all.sort();
+        all
+    };
+    let before = files();
+    assert_eq!(before.len(), 2);
+    let status = |profile: &str| -> Value {
+        let args = ["auth", "status", "--json", "--profile", profile, "--org", "clinic"];
+        let out = w.cmd().args(args).assert().success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let was = status("adult1");
+    assert_eq!(was["authenticated"], true, "{was}");
+    let raw = || std::fs::read_to_string(dir.join("config.json")).unwrap();
+    assert!(!raw().contains("storage_name"), "{}", raw());
+    w.cmd()
+        .args(["-q", "profiles", "rename", "adult1", "home"])
+        .assert()
+        .success();
+    assert_eq!(status("home")["signed_in_at"], was["signed_in_at"]);
+    assert_eq!(files(), before);
+    w.cmd().args(["-q", "profiles", "add", "adult1"]).assert().success();
+    assert_eq!(status("adult1")["authenticated"], false);
+}

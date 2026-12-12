@@ -17,3 +17,6 @@ app's.
 
 Never add a raw capture. A document link from a real answer is a live
 credential while its token lasts.
+
+`written-by-v0.2.0.json` is a config, vault and vault key that v0.2.0's own code
+wrote, with dummy values: the mock's account and a made-up vault key.
