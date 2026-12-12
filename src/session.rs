@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use pk_cli_auth::profile::{remove_vault_leftover, store_renewal, vault_leftovers};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{Held, KeyState, KeyStore, Vault, KEY_UNUSABLE};
+use pk_cli_auth::vault::{Held, KeyState, KeyStore, QuietLoad, Vault, KEY_UNUSABLE};
 use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
 use pk_cli_config::profile::{ProfileName, Profiles, StoredProfile};
 use pk_cli_core::{CliError, Reason};
@@ -207,7 +207,7 @@ impl LoginStore {
             CliError::Auth(format!("no sign-in is stored for profile `{name}` at `{org}`"))
                 .because(Reason::NoCredential)
                 .with_remedy(format!(
-                    "{BIN} auth login --profile {name} --org {org} --username <NAME> --stdin"
+                    "{BIN} auth login --profile {name} --org {org} --username <USERNAME> --stdin"
                 ))
         })
     }
@@ -259,6 +259,20 @@ impl LoginStore {
             }
         }
         Ok(gone)
+    }
+
+    /// The practices the vault still has a sign-in at for `gone`, a profile that
+    /// was removed: stored through another `--config`. `None` when that takes a
+    /// keychain dialog, or a key that is lost: a removal asks for neither.
+    pub fn kept_elsewhere(&self, gone: &StoredProfile) -> Option<Vec<String>> {
+        match self.vault.load_key_quietly().ok()? {
+            QuietLoad::Loaded | QuietLoad::Empty | QuietLoad::EmptyLocked => {}
+            _ => return None,
+        }
+        let prefix = gone.storage().entry("");
+        let names = self.vault.names().ok()?;
+        let at = names.iter().filter_map(|name| name.strip_prefix(&prefix));
+        Some(at.map(str::to_string).collect())
     }
 
     /// The profiles of `profiles` with a sign-in stored for the practice. Reads

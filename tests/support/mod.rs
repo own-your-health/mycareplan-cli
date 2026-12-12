@@ -34,6 +34,8 @@ pub struct State {
     /// Every request line, in order.
     pub requests: Vec<String>,
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// Requests whose path holds the first are answered this much later.
+    pub slow: Option<(&'static str, std::time::Duration)>,
     /// Every request's Authorization header, in order (`-` for none).
     pub auth_headers: Vec<String>,
     /// Refuse every refresh token.
@@ -236,6 +238,10 @@ fn handle(mut stream: TcpStream, shared: &Mutex<State>) {
     let meanwhile = shared.lock().unwrap().meanwhile.take();
     if let Some(change) = meanwhile {
         change();
+    }
+    let slow = shared.lock().unwrap().slow;
+    if let Some((_, by)) = slow.filter(|(path, _)| req.path.contains(path)) {
+        std::thread::sleep(by);
     }
     let mut state = shared.lock().unwrap();
     state.requests.push(format!("{} {}", req.method, req.path));

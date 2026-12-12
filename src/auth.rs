@@ -125,7 +125,7 @@ fn login_in(
     let profile = signed_in.name();
     if cmd.username_op.is_none() && cmd.username.as_deref().is_none_or(|u| u.trim().is_empty()) {
         return Err(CliError::Usage(
-            "pass --username <NAME> or --username-op <REFERENCE>".into(),
+            "pass --username <USERNAME> or --username-op <REFERENCE>".into(),
         ));
     }
     // The keychain before a secret is read: what could not be stored is not
@@ -276,12 +276,7 @@ pub fn logout(profile: &StoredProfile, org_name: &str, json: bool, quiet: bool) 
 /// `drop_entry` takes the profile out of the config under the lock. A vault key
 /// is not needed. What was stored through another `--config`, at a practice
 /// this one does not have, is in `profiles leftovers` after.
-pub fn remove_login(gone: &StoredProfile, orgs: &[&str], drop_entry: DropEntry<'_>) -> Result<(), CliError> {
-    remove_from(&LoginStore::open()?, gone, orgs, drop_entry)
-}
-
-/// [`remove_login`] over `store`.
-fn remove_from(
+pub fn remove_login(
     store: &LoginStore,
     gone: &StoredProfile,
     orgs: &[&str],
@@ -294,17 +289,28 @@ fn remove_from(
         .map(drop)
 }
 
-pub fn leftovers(args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
-    LoginStore::open()?.leftovers(args, found)
+/// What `profiles remove` says it did not remove: it clears the practices of
+/// this config. `None` when nothing is left.
+pub fn left_note(store: &LoginStore, gone: &StoredProfile) -> Option<String> {
+    let name = gone.name();
+    match store.kept_elsewhere(gone) {
+        Some(at) if at.is_empty() => None,
+        Some(at) => Some(format!(
+            "`{name}` still has a sign-in stored at {}, which this config has no practice for: `{BIN} profiles \
+             leftovers --remove {}` removes it",
+            at.join(", "),
+            gone.storage()
+        )),
+        None => Some(format!(
+            "only `{name}`'s sign-ins at the practices in this config were removed: `{BIN} profiles leftovers` lists \
+             any stored through another --config"
+        )),
+    }
 }
 
-pub fn remove_leftover(left: &Leftover) -> Result<(), CliError> {
-    remove_leftover_from(&LoginStore::open()?, left)
-}
-
-/// [`remove_leftover`] over `store`: refused, with nothing changed, when the
+/// `profiles leftovers --remove`: refused, with nothing changed, when the
 /// vault's key was not given or is lost.
-fn remove_leftover_from(store: &LoginStore, left: &Leftover) -> Result<(), CliError> {
+pub fn remove_leftover(store: &LoginStore, left: &Leftover) -> Result<(), CliError> {
     store.read_key()?;
     store.remove_leftover(left)
 }
@@ -387,6 +393,8 @@ pub struct Reader {
 /// as it went, so a failure is a warning, once per run.
 #[derive(Default)]
 struct WriteBacks {
+    /// `--quiet`: the warning is left out.
+    quiet: bool,
     warned: bool,
     /// Another process kept the lock for the whole wait. Waiting again after
     /// every request could hold the run up for minutes, so it writes no more.
@@ -403,7 +411,7 @@ impl WriteBacks {
             // The kind of a lock that was held, and of a keychain out of reach,
             // which a later write in this run does not get past either.
             self.lock_held = matches!(e.base(), CliError::Upstream(_));
-            if !self.warned {
+            if !self.warned && !self.quiet {
                 eprintln!("warning: the sign-in's changes were not stored: {}", e.message());
                 self.warned = true;
             }
@@ -430,7 +438,10 @@ impl Reader {
             config,
             profile: profile.clone(),
             seen: login.seen(),
-            write_backs: WriteBacks::default(),
+            write_backs: WriteBacks {
+                quiet,
+                ..Default::default()
+            },
             org: org_name.to_string(),
             login,
             client,
@@ -790,7 +801,7 @@ mod tests {
             browser_profile: false,
             files: 0,
         };
-        let leftover = || remove_leftover_from(&open(), &left);
+        let leftover = || remove_leftover(&open(), &left);
         for name in ["adult1", "adult2"] {
             open().put(&stored(name), "clinic", &dummy()).unwrap();
         }
@@ -808,7 +819,7 @@ mod tests {
                 dropped.set(dropped.get() + 1);
                 Ok(())
             };
-            remove_from(&open(), &stored("adult1"), &["clinic"], &drop_entry)
+            remove_login(&open(), &stored("adult1"), &["clinic"], &drop_entry)
         };
         let refusals = Refusal::ALL.map(Some).into_iter().chain([None]);
         for (how, code) in refusals.zip([1, 3, 3, 5]) {
@@ -838,6 +849,33 @@ mod tests {
         remove().unwrap();
         assert_eq!((files().len(), dropped.get()), (before.len() - 1, 1));
         assert_eq!(keys.reads(), reads, "a dialog");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A sign-in at a practice this config does not have stays after a removal,
+    /// which says so without a dialog: by name when the key is at hand, and that
+    /// it did not look when it is not.
+    #[test]
+    fn a_removal_says_what_it_left_at_another_configs_practice() {
+        let dir = temp_dir("elsewhere");
+        let keys = Arc::new(MemoryKeys::new());
+        let open = || LoginStore::with_vault(Vault::new(keys.clone(), dir.join("vault")));
+        let (adult1, adult2) = (stored("adult1"), stored("adult2"));
+        for (who, org) in [(&adult1, "clinic"), (&adult1, "other"), (&adult2, "clinic")] {
+            open().put(who, org, &dummy()).unwrap();
+        }
+        remove_login(&open(), &adult1, &["clinic"], &|| Ok(())).unwrap();
+        let said = left_note(&open(), &adult1).unwrap();
+        assert!(said.contains("at other, "), "{said}");
+        assert!(said.contains("profiles leftovers --remove adult1`"), "{said}");
+        let reads = keys.reads();
+        keys.refuse(Refusal::Denied);
+        let said = left_note(&open(), &adult1).unwrap();
+        assert!(said.contains("lists any stored through"), "{said}");
+        assert_eq!(keys.reads(), reads, "a dialog");
+        keys.reconnect();
+        remove_login(&open(), &adult2, &["clinic"], &|| Ok(())).unwrap();
+        assert_eq!(left_note(&open(), &adult2), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

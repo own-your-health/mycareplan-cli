@@ -41,9 +41,11 @@ missing one is exit 2 naming the configured ones.
 The vault entry is `<storage name>/<org>` (`StoredProfile::storage()`), never the
 profile's name, which a rename changes. Every write and removal of a sign-in
 goes through `LoginStore::lock`, which is not re-entrant. A read stores its
-sign-in back with `put_back` only, over the sign-in it started with. Only
-`Held::Lost` may be replaced or removed unread: an error is a keychain that did
-not give the key, and stops a command with nothing changed.
+sign-in back with `put_back` only, over the sign-in it started with. `auth
+login` stops with nothing changed when `held` returns an error: the keychain did
+not give the key. `auth logout`, `profiles remove` and `auth reset` remove
+without reading an entry and need no key; removing a leftover reads the key
+first.
 
 ## The API
 

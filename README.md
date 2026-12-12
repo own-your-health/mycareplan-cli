@@ -152,11 +152,13 @@ bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
 
 A command that renews its sign-in, or reads with it, stores it back only over
 the one it started with: never over a newer sign-in, and not for a profile that
-was removed meanwhile. When it cannot, the command goes on with a warning.
+was removed meanwhile. In those two cases it stores nothing and says nothing.
+When storing fails for another reason, such as a lock held too long, the
+command goes on with a warning.
 
 `profiles remove` removes the profile's sign-ins at the practices in this
 config. One stored through another `--config`, at a practice this one does not
-have, is in `profiles leftovers` after.
+have, stays: the command says so, and `profiles leftovers` lists it.
 
 ### Upgrading
 
@@ -168,6 +170,8 @@ sign-ins and settings. Scripts change where they relied on one of these:
 - `profiles add` of a configured profile is exit 2 (it was 0), and `profiles
   remove` of one that is not is exit 2 (it was 4). A setup step that may run
   twice checks `profiles list --json` first.
+- `profiles remove` removes the sign-ins at the practices in this config, and
+  says when one stays. It removed every one of the profile's.
 - A keychain that is out of reach (the process outlived its login session, or
   runs with another HOME) is exit 5 (it was 1), with `error.reason`
   `keychain_unreachable`. A vault key that was not given is exit 1 as before,

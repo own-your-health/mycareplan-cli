@@ -21,7 +21,7 @@ impl FlagHelp for Help {
                                  (auth, patients, records, documents, api) requires it, except \
                                  `auth reset`, which covers every profile; `auth reset` and the other commands \
                                  refuse it. There is no default.";
-    const SIGN_IN: &'static str = "auth login --profile <NAME> --org <PRACTICE> --username <NAME> --stdin";
+    const SIGN_IN: &'static str = "auth login --profile <NAME> --org <PRACTICE> --username <USERNAME> --stdin";
 }
 
 /// A patient's own records from Qure4u's MyCarePlan app (which practices
@@ -51,7 +51,9 @@ pub enum Command {
     Auth(AuthCmd),
     /// The logins: one profile per person's MyCarePlan account: list,
     /// add, rename and remove them, and list what no profile has
-    /// (profile-list/v1, profile-change/v1, profile-leftovers/v1).
+    /// (profile-list/v1, profile-change/v1, profile-leftovers/v1). `remove`
+    /// removes the sign-ins at the practices in this config; `leftovers` lists
+    /// one stored through another --config.
     #[command(subcommand)]
     Profiles(ProfilesWithoutAdopt),
     /// The practices, each by a name of your own (org-list/v1).

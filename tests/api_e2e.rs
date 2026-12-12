@@ -654,41 +654,67 @@ fn a_sign_in_stores_nothing_for_a_profile_removed_meanwhile() {
     }
 }
 
+/// A run that signed in again with the password goes on writing its sign-in
+/// back: that is now the one it started with. The answer that comes late tells
+/// the first write from the last one.
+#[test]
+fn a_run_that_signed_in_again_keeps_its_later_reads_too() {
+    let w = signed_in();
+    let who = ["--profile", "home", "--org", "clinic"];
+    // The new sign-in is in another second than the first one, which tells them apart.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    w.mock.expire_access();
+    w.mock.set(|s| s.refuse_refresh = true);
+    let late = std::time::Duration::from_secs(3);
+    w.mock.state.lock().unwrap().slow = Some(("/api/messaging/threads", late));
+    let mut export = w.cmd();
+    export.args(["-q", "records", "export", "--ndjson"]).args(who);
+    export.assert().success();
+    let out = w.cmd().args(["auth", "status", "--json"]).args(who).assert().success();
+    let s: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let at = |key: &str| secs(s[key].as_str().unwrap());
+    assert!(at("used_at") >= at("signed_in_at") + 2, "{s}");
+}
+
+/// An RFC 3339 time in UTC as seconds into its month.
+fn secs(t: &str) -> u64 {
+    let of = |i: usize| t[i..i + 2].parse::<u64>().unwrap();
+    of(8) * 86_400 + of(11) * 3600 + of(14) * 60 + of(17)
+}
+
 /// A read whose sign-in could not be put back went through all the same: its
 /// output and exit 0, with a warning.
 #[test]
 fn a_read_whose_sign_in_cannot_be_kept_succeeds_with_a_warning() {
     let w = signed_in();
-    let read = || {
+    let read = |quiet: &[&str]| {
         let args = [
             "api",
             "GET",
             "/api/user/account",
-            "-q",
             "--profile",
             "home",
             "--org",
             "clinic",
         ];
-        let out = w.cmd().args(args).assert().success().get_output().clone();
+        let out = w.cmd().args(args).args(quiet).assert().success().get_output().clone();
         (out.stdout, String::from_utf8(out.stderr).unwrap())
     };
-    let (normal, quiet) = read();
-    assert!(!quiet.contains("warning"), "{quiet}");
+    let (normal, said) = read(&[]);
+    assert!(!said.contains("warning"), "{said}");
     let config = w.config.join("mycareplan/config.json");
     let kept = std::fs::read(&config).unwrap();
-    let broken = config.clone();
-    w.mock
-        .meanwhile(move || std::fs::write(&broken, "not a config").unwrap());
-    let (out, said) = read();
-    assert_eq!(out, normal);
-    assert_eq!(
-        said.matches("the sign-in's changes were not stored").count(),
-        1,
-        "{said}"
-    );
-    std::fs::write(&config, kept).unwrap();
-    assert_eq!(read().0, normal);
+    for (quiet, warnings) in [(&[][..], 1), (&["-q"], 0)] {
+        let broken = config.clone();
+        w.mock
+            .meanwhile(move || std::fs::write(&broken, "not a config").unwrap());
+        let (out, said) = read(quiet);
+        assert_eq!(out, normal);
+        let said = said.matches("the sign-in's changes were not stored").count();
+        assert_eq!(said, warnings, "{quiet:?}");
+        std::fs::write(&config, &kept).unwrap();
+        assert_eq!(read(&[]).0, normal);
+    }
 }
 
 /// What v0.2.0 stored (`fixtures/written-by-v0.2.0.json`) is there with no
