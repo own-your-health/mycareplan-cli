@@ -699,10 +699,11 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
         let (first, _, status) = read_then_status(&w);
         assert_eq!(first, Some(code), "{why}");
         assert_eq!(status["authenticated"], false, "{status}");
-        assert_eq!(status["password_block"]["why"], why, "{status}");
+        assert_eq!(status["password_block"]["reason"], reason, "{status}");
+        assert!(status["password_block"].get("password_id").is_none(), "{status}");
         // One without an answer may be tried once more, later.
         assert_eq!(
-            status["password_block"]["again_at"].is_string(),
+            status["password_block"].get("again_at").is_some(),
             why == "outcome_unknown"
         );
         for _ in 0..2 {

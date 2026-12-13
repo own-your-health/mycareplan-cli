@@ -222,6 +222,15 @@ fn held_by(
     })
 }
 
+/// `password_block` in `auth-status/v1`, as cli-common v0.57.0 prints it.
+fn block_json(b: &PasswordBlock) -> serde_json::Value {
+    let mut v = json!({ "reason": b.why.reason().slug(), "at": b.at });
+    if let Some(at) = &b.again_at {
+        v["again_at"] = json!(at);
+    }
+    v
+}
+
 /// `auth status`: local facts only, no request.
 pub fn status(stored_profile: &StoredProfile, org_name: &str, json: bool, quiet: bool) -> Result<(), CliError> {
     let profile = stored_profile.name();
@@ -254,7 +263,7 @@ pub fn status(stored_profile: &StoredProfile, org_name: &str, json: bool, quiet:
         // sign-in lasts until the password changes: no fixed lifetime.
         v["renews"] = json!(login.is_some() && !stopped);
         if let Some(b) = &record {
-            v["password_block"] = json!({ "why": b.why, "at": b.at, "again_at": b.again_at });
+            v["password_block"] = block_json(b);
         }
         v["lasts_secs"] = json!(null);
         output::json(&v);
@@ -309,7 +318,7 @@ pub fn retry(
     confirm::confirm(force, &question)?;
     reader.renew(Sender::Person)?;
     if common.json {
-        output::json(&json!({ "schema": "auth-retry/v1", "org": org_name, "signed_in": true }));
+        output::json(&json!({ "schema": "auth-retry/v1", "signed_in": true, "org": org_name }));
     } else if !common.quiet {
         eprintln!("signed in; commands sign in by themselves again");
     }
