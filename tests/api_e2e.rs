@@ -780,7 +780,11 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
         assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (refreshes, 4));
         let (after, _, status) = read_then_status(&w);
         assert_eq!((after, &status["password_block"]), (Some(0), &Value::Null));
-        w.read(&["auth", "retry", "--force"]).assert().code(2);
+        // Nothing is left to retry, and nothing is sent.
+        let grants = w.mock.password_grants();
+        let again = w.read(&["auth", "retry", "--force", "--json"]).assert().success();
+        assert_eq!(json_of(&again)["signed_in"], true);
+        assert_eq!(w.mock.password_grants(), grants);
     }
 
     type Unjudged = (&'static str, &'static str);

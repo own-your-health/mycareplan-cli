@@ -165,15 +165,37 @@ pub enum Sender<'a> {
     Person(&'a PasswordBlock),
 }
 
+/// The record a person was asked about is another one by now, or gone. The call was
+/// right and nothing was sent, so this is no usage error.
+const PASSWORD_STATE_CHANGED: Reason = Reason::Provider("password_state_changed");
+
+/// `now` is the error of the record that is there.
+fn state_changed(now: Option<CliError>) -> CliError {
+    let nothing_sent = "since this was asked, so nothing was sent";
+    let Some(now) = now else {
+        let what = format!("another command signed in, or a password was stored, {nothing_sent}");
+        return CliError::Other(what).because(PASSWORD_STATE_CHANGED);
+    };
+    let what = format!(
+        "another command tried the stored password {nothing_sent}: {}",
+        now.message()
+    );
+    let e = CliError::Other(what).because(PASSWORD_STATE_CHANGED);
+    match now.remedy() {
+        Some(remedy) => e.with_remedy(remedy),
+        None => e,
+    }
+}
+
 /// Send the password that `login`, as it was just read under the caller's lock,
 /// holds: once, and not when an earlier try stops `sender`.
 ///
 /// `guard` finds the record in the entry. `save` writes the entry under the
 /// lock: before the password goes (a failure sends nothing), and again when it
 /// did not sign in. After `Ok` the record is clear and the caller saves the entry
-/// with what the sign-in gave. `now` is in Unix seconds. `blocked` makes the error of a run that sends
-/// nothing, with the CLI's own command as the remedy ([`Why::reason`] as its
-/// reason).
+/// with what the sign-in gave. `now` is in Unix seconds. `blocked` makes the error
+/// of a run that sends nothing, with the CLI's own command as the remedy
+/// ([`Why::reason`] as its reason).
 pub fn send_password<L, T>(
     login: &mut L,
     guard: impl Fn(&mut L) -> &mut PasswordGuard,
@@ -190,14 +212,7 @@ pub fn send_password<L, T>(
             }
         }
         (Sender::Person(seen), Some(block)) if block == seen => {}
-        (Sender::Person(_), Some(block)) => {
-            return Err(blocked(block).with_note("another command tried it since this was asked, so nothing was sent"));
-        }
-        (Sender::Person(_), None) => {
-            return Err(CliError::Usage(
-                "another command signed in, or a password was stored, since this was asked; nothing was sent".into(),
-            ));
-        }
+        (Sender::Person(_), now) => return Err(state_changed(now.map(blocked))),
     }
     let before = guard(login).record().cloned();
     guard(login).block(Why::OutcomeUnknown, now, before.as_ref());
@@ -380,15 +395,16 @@ mod tests {
 
         // What was confirmed is the record before that one, and after the next
         // try there is none.
-        let (sent, done) = run_as(Sender::Person(&first), &stored, NOW + 10, Ok(()));
-        assert_eq!(
-            (sent, done.unwrap_err().reason()),
-            (false, Some(Why::OutcomeUnknown.reason()))
-        );
+        let changed = |confirmed: &PasswordBlock| {
+            let (sent, done) = run_as(Sender::Person(confirmed), &stored, NOW + 10, Ok(()));
+            let e = done.unwrap_err();
+            assert_eq!((sent, e.exit_code()), (false, 1));
+            assert_eq!(e.reason(), Some(PASSWORD_STATE_CHANGED));
+        };
+        changed(&first);
         let now = seen();
         assert!(run_as(Sender::Person(&now), &stored, NOW + 10, Ok(())).1.is_ok());
-        let (sent, done) = run_as(Sender::Person(&now), &stored, NOW + 10, Ok(()));
-        assert_eq!((sent, done.unwrap_err().exit_code()), (false, 2));
+        changed(&now);
         assert!(run(&stored, NOW + 10, Ok(())).0);
     }
 

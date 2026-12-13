@@ -308,10 +308,17 @@ pub fn retry(
     confirm::require_confirmable(force, common.interactive(), what)?;
     let mut reader = Reader::open(config, profile, org_name, org, common.quiet)?;
     let Some(block) = reader.login.guard.record().cloned() else {
-        return Err(CliError::Usage(format!(
-            "nothing stops the password stored for profile `{}` at `{org_name}`: every command sends it when it has to",
-            profile.name()
-        )));
+        // No record holds the password back, so the next command signs in with
+        // it when it has to: what `auth status` calls signed in.
+        if common.json {
+            output::json(&json!({ "schema": "auth-retry/v1", "signed_in": true, "org": org_name }));
+        } else if !common.quiet {
+            eprintln!(
+                "nothing to retry: no failed try holds back the password stored for profile `{}` at `{org_name}`",
+                profile.name()
+            );
+        }
+        return Ok(());
     };
     let question = format!(
         "The password was sent on {} and MyCarePlan {}. Send it once more? A failed sign-in counts toward the \

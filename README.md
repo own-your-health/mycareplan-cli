@@ -113,7 +113,7 @@ never picked for you.
 | Exit code | When |
 | --- | --- |
 | 0 | ok |
-| 1 | other errors. From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 1 | other errors. `auth retry` when another command tried or stored a password while it was asking (`error.reason` is `password_state_changed`; nothing was sent). From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
 | 2 | usage |
 | 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. The first two are also the reasons when this command's own try, or `auth login`, gets that answer. `account_mismatch`: the profile was signed in as another account while the command ran; nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
 | 4 | not found |
