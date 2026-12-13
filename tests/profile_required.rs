@@ -13,6 +13,7 @@ fn commands() -> Commands {
         &[
             ("auth login", &["--username", "u", "--stdin", "--org", "clinic"], Login),
             ("auth status", &["--org", "clinic"], Login),
+            ("auth retry", &["--org", "clinic", "--force"], Login),
             ("auth logout", &["--org", "clinic"], Login),
             ("auth reset", &[], Nothing),
             ("patients list", &["--org", "clinic"], Records),

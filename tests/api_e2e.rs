@@ -589,7 +589,8 @@ fn a_read_never_writes_over_a_newer_sign_in() {
     assert_eq!(codes.iter().collect::<Vec<_>>(), [Some(0), Some(0)]);
     let s = status();
     assert_ne!(s["signed_in_at"], before, "{s}");
-    assert_eq!(s["signed_in_at"], s["used_at"], "the read wrote over it: {s}");
+    // Its own token was dead by then: it went on with the new sign-in's.
+    assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (0, 2));
 
     let mut commands = [w.cmd(), w.cmd()];
     commands[0].args(["profiles", "remove", "home", "--force"]);
@@ -652,6 +653,130 @@ fn a_sign_in_stores_nothing_for_a_profile_removed_meanwhile() {
             0
         );
     }
+}
+
+/// One read, and `auth status` after it: the exit code, `error.reason`, and the
+/// status.
+fn read_then_status(w: &Env) -> (Option<i32>, Value, Value) {
+    let json = |args: &[&str]| {
+        let out = w.read(args).output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code(), v)
+    };
+    let (code, v) = json(&["patients", "list", "--json"]);
+    let (_, status) = json(&["auth", "status", "--json"]);
+    (code, v["error"]["reason"].clone(), status)
+}
+
+/// A password that MyCarePlan did not take is sent once, whatever runs after
+/// it: refused, asked for more than itself, or twice without an answer. Why is
+/// in `auth status`. A server error judged nothing, and stops nothing.
+#[test]
+fn a_password_that_did_not_sign_in_is_sent_once() {
+    type Fault = fn(&mut support::State);
+    let faults: [(Fault, i32, &str, &str); 3] = [
+        (|s| s.password = Some("another one"), 3, "refused", "password_refused"),
+        (|s| s.second_factor = true, 3, "needs_person", "password_needs_person"),
+        (|s| s.no_answer = true, 5, "outcome_unknown", "password_outcome_unknown"),
+    ];
+    for (fault, code, why, reason) in faults {
+        let w = signed_in();
+        w.mock.expire_access();
+        w.mock.set(|s| s.refuse_refresh = true);
+        w.mock.set(fault);
+        let (first, _, status) = read_then_status(&w);
+        assert_eq!(first, Some(code), "{why}");
+        assert_eq!(status["authenticated"], false, "{status}");
+        assert_eq!(status["password_block"]["why"], why, "{status}");
+        // One without an answer may be tried once more, later.
+        assert_eq!(
+            status["password_block"]["again_at"].is_string(),
+            why == "outcome_unknown"
+        );
+        for _ in 0..2 {
+            let (again, said, _) = read_then_status(&w);
+            assert_eq!((again, said), (Some(3), reason.into()));
+        }
+        assert_eq!(w.mock.password_grants(), 2, "the sign-in and one try: {why}");
+
+        // A person clears it: not without being asked, and then it works again.
+        w.mock.set(|s| {
+            s.password = None;
+            s.second_factor = false;
+            s.no_answer = false;
+        });
+        w.read(&["auth", "retry"]).assert().code(6);
+        assert_eq!(w.mock.password_grants(), 2);
+        w.read(&["auth", "retry", "--force"]).assert().success();
+        assert_eq!(w.mock.password_grants(), 3);
+        let (after, _, status) = read_then_status(&w);
+        assert_eq!((after, &status["password_block"]), (Some(0), &Value::Null));
+        w.read(&["auth", "retry", "--force"]).assert().code(2);
+    }
+
+    let w = signed_in();
+    w.mock.expire_access();
+    w.mock.set(|s| {
+        s.refuse_refresh = true;
+        s.sign_in_broken = true;
+    });
+    for grants in [2, 3] {
+        let (code, _, status) = read_then_status(&w);
+        assert_eq!((code, &status["password_block"]), (Some(5), &Value::Null));
+        assert_eq!(w.mock.password_grants(), grants);
+    }
+}
+
+/// Another run renews while this one waits for its answer: this one takes the
+/// token that run stored, spends no second refresh token, and leaves the newer
+/// pair in the vault.
+#[test]
+fn two_runs_renew_once() {
+    let w = signed_in();
+    w.mock.expire_access();
+    let mut other = w.read(&["api", "GET", "/api/user/account"]);
+    let (tell, code) = std::sync::mpsc::channel();
+    w.mock
+        .meanwhile(move || tell.send(other.output().unwrap().status.code()).unwrap());
+    w.read(&["api", "GET", "/api/user/account"]).assert().success();
+    assert_eq!(code.recv().unwrap(), Some(0));
+    assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 1));
+    w.mock.expire_access();
+    w.read(&["api", "GET", "/api/user/account"]).assert().success();
+    assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (2, 1));
+}
+
+/// The password changed, and a person stores the new one while a run waits with
+/// the old one in hand: the run never sends that.
+#[test]
+fn a_run_never_sends_a_password_that_was_replaced() {
+    let w = signed_in();
+    w.mock.expire_access();
+    w.mock.set(|s| {
+        s.refuse_refresh = true;
+        s.password = Some("another one");
+    });
+    let mut login = w.cmd();
+    login.env("MYCAREPLAN_E2E_PASSWORD", "another one").args([
+        "auth",
+        "login",
+        "--overwrite",
+        "--username",
+        USERNAME,
+        "--from-env",
+        "MYCAREPLAN_E2E_PASSWORD",
+        "--profile",
+        "home",
+        "--org",
+        "clinic",
+    ]);
+    let (tell, code) = std::sync::mpsc::channel();
+    w.mock
+        .meanwhile(move || tell.send(login.output().unwrap().status.code()).unwrap());
+    let (read, _, status) = read_then_status(&w);
+    assert_eq!((code.recv().unwrap(), read), (Some(0), Some(0)));
+    assert_eq!(status["password_block"], Value::Null);
+    assert_eq!(w.mock.password_grants(), 2, "the two sign-ins of a person");
 }
 
 /// A run that signed in again with the password goes on writing its sign-in

@@ -104,7 +104,7 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Auth(cmd) => {
             let org_arg = match cmd {
                 AuthCmd::Login(l) => &l.org,
-                AuthCmd::Status(o) | AuthCmd::Logout(o) => o,
+                AuthCmd::Status(o) | AuthCmd::Logout(o) | AuthCmd::Retry { org: o, .. } => o,
                 AuthCmd::Reset { .. } => unreachable!("handled above"),
             };
             let cfg = ctx.config()?;
@@ -115,6 +115,9 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
                     crate::auth::login(args, &profile, &org_name, org, ctx.json(), ctx.quiet(), || {
                         configured(&ctx.store)
                     })
+                }
+                AuthCmd::Retry { force, .. } => {
+                    crate::auth::retry(store(cli), &profile, &org_name, org, &cli.common, *force)
                 }
                 AuthCmd::Status(_) => crate::auth::status(&profile, &org_name, ctx.json(), ctx.quiet()),
                 AuthCmd::Logout(_) => crate::auth::logout(&profile, &org_name, ctx.json(), ctx.quiet()),

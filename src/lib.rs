@@ -9,6 +9,7 @@ pub mod cli;
 pub mod fsutil;
 pub mod mapping;
 pub mod orgs;
+pub mod password_guard;
 pub mod read;
 pub mod records;
 pub mod session;

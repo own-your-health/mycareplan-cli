@@ -85,8 +85,13 @@ never picked for you.
   lasts about an hour; the next command renews it by itself with the refresh
   token, or signs in again with the stored password. A sign-in therefore
   lasts until the password changes.
-- Failed sign-ins can lock an account. mycareplan renews at most once per
-  command and stops on a refused password.
+- Failed sign-ins can lock an account, so mycareplan sends the stored password
+  by itself only until a try does not sign in. When MyCarePlan refuses it or
+  asks for a code, no later command sends it again (exit 3). After a try
+  without an answer one command may send it once more, 15 minutes later.
+  `auth status` says what happened. `auth login --overwrite` stores the
+  account's current password and goes on; `auth retry` sends the stored one once
+  more.
 
 ## Commands
 
@@ -94,7 +99,7 @@ never picked for you.
 |---|---|
 | `profiles list\|add\|rename\|remove\|leftovers` | The logins, and what is kept that no profile has (`profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1`). Removing one removes its stored sign-ins |
 | `orgs list\|add\|remove` | The practices (`org-list/v1`) |
-| `auth login\|status\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself |
+| `auth login\|status\|retry\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself, and in `password_block` what stopped that. `retry` asks, then sends the stored password once more (`auth-retry/v1`) |
 | `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
 | `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every other list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
 | `documents list` | The lists, then the signed documents, newest first (`document-list/v1`); `--since`, `--until`, `--limit` |
@@ -109,10 +114,10 @@ never picked for you.
 | 0 | ok |
 | 1 | other errors. From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
 | 2 | usage |
-| 3 | no sign-in is stored, or MyCarePlan refused it. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
 | 4 | not found |
 | 5 | MyCarePlan or the network failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another mycareplan held the lock on the stored sign-ins for too long. After that last one `auth logout` has deleted the sign-in: run it again to finish |
-| 6 | a destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
+| 6 | a command that asks first (`auth retry`, `auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
 
 Past appointments become FHIR `Encounter`s and vitals of known kinds become
 `Observation`s with LOINC codes. The messages are one plain-text transcript.
@@ -150,11 +155,12 @@ may still use a listed one.
 bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
 --provider-profile <NEW NAME>`.
 
-A command that renews its sign-in, or reads with it, stores it back only over
-the one it started with: never over a newer sign-in, and not for a profile that
-was removed meanwhile. In those two cases it stores nothing and says nothing.
-When storing fails for another reason, such as a lock held too long, the
-command goes on with a warning.
+A command renews its sign-in under a lock and reads the stored one again there,
+so it takes what another command renewed meanwhile, a new password included, and
+two never spend one refresh token. After a read it stores the time of the read
+and nothing else, not over another sign-in and not for a profile that was
+removed meanwhile; then it says nothing. When storing fails for another reason,
+such as a lock held too long, the command goes on with a warning.
 
 `profiles remove` removes the profile's sign-ins at the practices in this
 config. One stored through another `--config`, at a practice this one does not
@@ -180,6 +186,9 @@ sign-ins and settings. Scripts change where they relied on one of these:
 - `auth login` asks the keychain before it reads the password.
 - A read whose renewed sign-in could not be stored succeeds with a warning. It
   failed.
+- A stored password that did not sign in is not sent again by the next command.
+  Each one sent it again, which could lock the account. Going back to v0.2.0
+  does that again.
 
 Going back to v0.2.0 works until a profile is added or renamed. After that
 v0.2.0 refuses the config (exit 1, "was written by a newer version") and

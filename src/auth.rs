@@ -5,23 +5,26 @@
 //!
 //! A sign-in is kept through [`LoginStore`], which alone knows where.
 
+use std::cell::Cell;
 use std::io::Write;
+use std::time::Duration;
 
 use pk_cli_auth::profile::store_signin;
 use pk_cli_auth::vault::{Held, KEY_UNUSABLE};
 use pk_cli_auth::{AuthLogin, AuthMethod, AuthStatus};
 use pk_cli_config::profile::command::DropEntry;
 use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
-use pk_cli_config::profile::{Profiles, StoredProfile};
+use pk_cli_config::profile::{ProfileName, Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
-use pk_cli_core::{output, CliError, Reason};
+use pk_cli_core::{confirm, output, CliError};
 use pk_cli_secrets::{OnePassword, Secret};
 use serde_json::json;
 
-use crate::api::{self, dup, Answer, Client, Granted, OauthClient, Tokens};
+use crate::api::{self, dup, Answer, Client, OauthClient, Tokens};
 use crate::app::configured;
 use crate::cli::{LoginCmd, BIN};
 use crate::orgs::Org;
+use crate::password_guard::{send_password, PasswordBlock, PasswordGuard, Why};
 use crate::session::{self, Login, LoginStore, Seen};
 
 /// For the tests and the smoke run only, with [`session::KEYCHAIN_SERVICE_ENV`]
@@ -74,24 +77,6 @@ pub fn test_api() -> bool {
 
 fn expires_at(t: &Tokens) -> Option<u64> {
     t.expires_in.map(|s| crate::time::now() + s)
-}
-
-/// Sign in with the password grant: the tokens, or exit 3 when the account
-/// asks for a second factor.
-fn password_sign_in(
-    client: &Client,
-    oauth: &OauthClient,
-    username: &Secret,
-    password: &Secret,
-) -> Result<Tokens, CliError> {
-    match client.password_grant(oauth, username, password)? {
-        Granted::Tokens(t) => Ok(t),
-        Granted::SecondFactor => Err(CliError::Auth(
-            "the account has two-factor sign-in on, which this mycareplan does not support yet".into(),
-        )
-        .because(Reason::Provider("second_factor"))
-        .with_remedy("docs/api.md, \"Two-factor sign-in\"")),
-    }
 }
 
 // ----------------------------------------------------------------- login
@@ -153,7 +138,9 @@ fn login_in(
     }
     let oauth = api::discover_client(&web_root()?)?;
     let client = Client::new(&root_of(org)?)?;
-    let tokens = password_sign_in(&client, &oauth, &username, &password)?;
+    let tokens = client
+        .password_grant(&oauth, &username, &password)
+        .map_err(|unsigned| unsigned.error)?;
     let now = crate::time::now_rfc3339();
     let login = Login {
         username,
@@ -165,6 +152,7 @@ fn login_in(
         refresh_token: tokens.refresh,
         signed_in_at: Some(now.clone()),
         used_at: Some(now),
+        guard: PasswordGuard::for_new_password()?,
     };
     store_signin(&store.lock, load, signed_in, |_| store.put(signed_in, org_name, &login))?;
     if !quiet {
@@ -174,6 +162,37 @@ fn login_in(
         output::json(&AuthLogin::stored(true).to_json());
     }
     Ok(())
+}
+
+/// The command that stores a password again.
+fn sign_in_again(profile: &ProfileName, org: &str) -> String {
+    format!("{BIN} auth login --overwrite --profile {profile} --org {org} --username <USERNAME> --stdin")
+}
+
+/// What a person can do about `block`.
+fn way_on(profile: &ProfileName, org: &str, block: &PasswordBlock) -> String {
+    let new = sign_in_again(profile, org);
+    let retry = format!("{BIN} auth retry --profile {profile} --org {org}");
+    match (block.why, &block.again_at) {
+        (_, Some(at)) => format!("a command after {at} sends it once more, and {retry} now"),
+        (Why::Refused, None) => format!("with the account's current password, {new}"),
+        (Why::Locked | Why::NeedsPerson, None) => {
+            format!("sign in on MyCarePlan's own page first; then {retry}, or with another password, {new}")
+        }
+        (Why::OutcomeUnknown, None) => format!("{retry} sends it once more; with another password, {new}"),
+    }
+}
+
+/// An earlier run's try of the stored password stops this one. Nothing is sent.
+fn blocked(profile: &ProfileName, org: &str, block: &PasswordBlock) -> CliError {
+    CliError::Auth(format!(
+        "the password stored for profile `{profile}` at `{org}` was sent on {}, and MyCarePlan {}; it is not sent \
+         again by itself, since failed sign-ins lock the account",
+        block.at,
+        block.why.said()
+    ))
+    .because(block.why.reason())
+    .with_remedy(way_on(profile, org, block))
 }
 
 // ---------------------------------------------------------------- status
@@ -214,7 +233,10 @@ pub fn status(stored_profile: &StoredProfile, org_name: &str, json: bool, quiet:
     let token_valid = login
         .as_ref()
         .is_some_and(|l| l.access_token.is_some() && l.expires_at.is_none_or(|t| t > now));
-    let mut status = AuthStatus::new(true, login.is_some(), AuthMethod::Password);
+    let record = login.as_ref().and_then(|l| l.guard.record().cloned());
+    let stopped = login.as_ref().is_some_and(|l| l.guard.blocked(now).is_some());
+    let usable = login.is_some() && (!stopped || token_valid);
+    let mut status = AuthStatus::new(true, usable, AuthMethod::Password);
     status.account = Some(format!("{profile}/{org_name}"));
     status.credential_in_keychain = Some(stored);
     let signed_in_at = login.as_ref().and_then(|l| l.signed_in_at.clone());
@@ -229,7 +251,10 @@ pub fn status(stored_profile: &StoredProfile, org_name: &str, json: bool, quiet:
         v["token_expires_at"] = json!(token_expires_at);
         // The stored password signs in again without a person, so the
         // sign-in lasts until the password changes: no fixed lifetime.
-        v["renews"] = json!(login.is_some());
+        v["renews"] = json!(login.is_some() && !stopped);
+        if let Some(b) = &record {
+            v["password_block"] = json!({ "why": b.why, "at": b.at, "again_at": b.again_at });
+        }
         v["lasts_secs"] = json!(null);
         output::json(&v);
     } else {
@@ -243,9 +268,49 @@ pub fn status(stored_profile: &StoredProfile, org_name: &str, json: bool, quiet:
         if let Some(at) = &token_expires_at {
             println!("Token ends:    {at}");
         }
-        if login.is_some() {
+        if let Some(b) = &record {
+            println!("Password:      sent on {}; MyCarePlan {}", b.at, b.why.said());
+            println!("               {}", way_on(profile, org_name, b));
+        } else if login.is_some() {
             println!("Renewal:       by itself, with the refresh token or the stored password");
         }
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------------- retry
+
+/// `auth retry`: a person confirmed that the stored password is sent once more,
+/// after a try that stopped the runs. Whatever comes of it is on record again.
+pub fn retry(
+    config: ConfigStore,
+    profile: &StoredProfile,
+    org_name: &str,
+    org: &Org,
+    common: &pk_cli_core::CommonArgs,
+    force: bool,
+) -> Result<(), CliError> {
+    let what = "send the stored password once more";
+    confirm::require_confirmable(force, common.interactive(), what)?;
+    let mut reader = Reader::open(config, profile, org_name, org, common.quiet)?;
+    let Some(block) = reader.login.guard.record().cloned() else {
+        return Err(CliError::Usage(format!(
+            "nothing stops the password stored for profile `{}` at `{org_name}`: every command sends it when it has to",
+            profile.name()
+        )));
+    };
+    let question = format!(
+        "The password was sent on {} and MyCarePlan {}. Send it once more? A failed sign-in counts toward the \
+         account's lock",
+        block.at,
+        block.why.said()
+    );
+    confirm::confirm(force, &question)?;
+    reader.retry()?;
+    if common.json {
+        output::json(&json!({ "schema": "auth-retry/v1", "signed_in": true }));
+    } else if !common.quiet {
+        eprintln!("signed in; commands sign in by themselves again");
     }
     Ok(())
 }
@@ -384,8 +449,8 @@ pub struct Reader {
     write_backs: WriteBacks,
     client: Client,
     quiet: bool,
-    /// Whether this run has renewed already: a token refused twice in one
-    /// run is an error, not another sign-in.
+    /// Whether this run has asked for a token already: one refused after that
+    /// is an error, not another sign-in.
     renewed: bool,
 }
 
@@ -454,28 +519,22 @@ impl Reader {
         &self.client
     }
 
-    fn fresh(&self) -> bool {
-        self.login.access_token.is_some()
-            && self
-                .login
-                .expires_at
-                .is_none_or(|t| t > crate::time::now() + EARLY_SECS)
-    }
-
     /// GET `path` (under the API root, or a URL on it). A token that has
     /// ended, or that the API refuses, is renewed once and the read made
     /// again.
     pub fn get(&mut self, path: &str) -> Result<Answer, CliError> {
         self.client.url(path)?;
-        if !self.fresh() {
+        if !fresh(&self.login) {
             self.renew()?;
         }
-        let token = dup(self.login.access_token.as_ref().expect("renew leaves a token"));
-        let mut answer = self.client.get(path, &token)?;
-        if answer.status == 401 && !self.renewed {
-            self.renew()?;
-            let token = dup(self.login.access_token.as_ref().expect("renew leaves a token"));
-            answer = self.client.get(path, &token)?;
+        let mut answer = self.client.get(path, &self.token())?;
+        // Twice: what the first renewal found can be another run's token, which
+        // the API may have ended since.
+        for _ in 0..2 {
+            if answer.status == 401 && !self.renewed {
+                self.renew()?;
+                answer = self.client.get(path, &self.token())?;
+            }
         }
         if answer.status == 401 {
             return Err(CliError::Auth("the API refused a token it had just granted".into())
@@ -485,18 +544,32 @@ impl Reader {
         Ok(answer)
     }
 
-    /// Keep the sign-in as it is now, with the time of the read, unless another
-    /// sign-in replaced it or the profile was removed meanwhile.
+    /// Keep the time of the read, and nothing else: the stored tokens can be
+    /// another run's, newer than these. Not over another sign-in, and not for a
+    /// profile that was removed meanwhile.
     fn save(&mut self) {
-        self.login.used_at = Some(crate::time::now_rfc3339());
         let load = || configured(&self.config);
-        let wrote = self.write_backs.run(|| {
+        self.write_backs.run(|| {
             self.store
-                .put_back(load, &self.profile, &self.org, &self.seen, &self.login)
+                .put_back(load, &self.profile, &self.org, &self.seen, |stored| {
+                    stored.used_at = Some(crate::time::now_rfc3339());
+                })
         });
-        if wrote {
-            self.seen = self.login.seen();
+    }
+
+    /// Clear the record and sign in again, if the stored sign-in is still the
+    /// one this run read.
+    fn retry(&mut self) -> Result<(), CliError> {
+        let load = || configured(&self.config);
+        let cleared = self
+            .store
+            .put_back(load, &self.profile, &self.org, &self.seen, |l| l.guard.clear())?;
+        if !cleared {
+            return Err(CliError::Usage(
+                "another command changed the stored sign-in meanwhile; run this again".into(),
+            ));
         }
+        self.renew()
     }
 
     /// GET `path` as JSON, any status but 2xx an error: 404 not found, the
@@ -516,59 +589,108 @@ impl Reader {
         }
     }
 
-    fn oauth(&mut self) -> Result<OauthClient, CliError> {
-        if let (Some(id), Some(secret)) = (&self.login.client_id, &self.login.client_secret) {
-            return Ok(OauthClient {
-                id: dup(id),
-                secret: dup(secret),
-            });
-        }
-        let c = api::discover_client(&web_root()?)?;
-        self.login.client_id = Some(dup(&c.id));
-        self.login.client_secret = Some(dup(&c.secret));
-        Ok(c)
+    /// The access token a read sends.
+    fn token(&self) -> Secret {
+        dup(self.login.access_token.as_ref().expect("renew leaves a token"))
     }
 
-    /// A new access token: the refresh grant, else the password grant.
+    /// The web app's OAuth client: the stored one, or the one its script has.
+    fn oauth(&self) -> Result<OauthClient, CliError> {
+        match (&self.login.client_id, &self.login.client_secret) {
+            (Some(id), Some(secret)) => Ok(OauthClient {
+                id: dup(id),
+                secret: dup(secret),
+            }),
+            _ => api::discover_client(&web_root()?),
+        }
+    }
+
+    /// A usable token, under the lock ([`LoginStore::renew`]): the one another
+    /// run stored meanwhile, or a new one from the refresh grant, else from the
+    /// password grant, unless the stored password was refused before.
     fn renew(&mut self) -> Result<(), CliError> {
         if self.renewed {
             return Err(CliError::Auth("the API ended the session twice in one run".into()));
         }
-        self.renewed = true;
+        // Outside the lock: it is another request or two.
         let oauth = self.oauth()?;
-        if let Some(refresh) = self.login.refresh_token.as_ref().map(dup) {
-            if let Some(t) = self.client.refresh_grant(&oauth, &refresh)? {
-                self.keep(t, false);
-                return Ok(());
-            }
+        let (client, quiet) = (&self.client, self.quiet);
+        let (profile, org) = (self.profile.name(), self.org.as_str());
+        let mine = self.login.access_token.as_ref().map(dup);
+        let asked = Cell::new(false);
+        let (login, unstored) = self.store.renew(
+            || configured(&self.config),
+            &self.profile,
+            org,
+            &self.login.username,
+            |stored| {
+                let held = |t: &Option<Secret>| t.as_ref().map(|t| t.expose().to_string());
+                held(&stored.access_token) == held(&mine) || !fresh(stored)
+            },
+            |stored, save| {
+                asked.set(true);
+                client.within(RENEWAL_LIMIT, || {
+                    if let Some(refresh) = stored.refresh_token.as_ref().map(dup) {
+                        if let Some(t) = client.refresh_grant(&oauth, &refresh)? {
+                            keep(stored, &oauth, t, false);
+                            return Ok(());
+                        }
+                    }
+                    // Over for sure: `auth status` must not call it valid.
+                    stored.access_token = None;
+                    let t = send_password(
+                        stored,
+                        |l| &mut l.guard,
+                        crate::time::now(),
+                        save,
+                        |b| blocked(profile, org, b),
+                        |l| {
+                            if !quiet {
+                                eprintln!("the kept session has ended; signing in again");
+                            }
+                            client.password_grant(&oauth, &l.username, &l.password)
+                        },
+                    )
+                    .map_err(|e| match stored.guard.record() {
+                        // The first run it happened to says what to do too.
+                        Some(b) if e.remedy().is_none() => e.with_remedy(way_on(profile, org, b)),
+                        _ => e,
+                    })?;
+                    keep(stored, &oauth, t, true);
+                    Ok(())
+                })
+            },
+        )?;
+        self.renewed |= asked.get();
+        self.seen = login.seen();
+        self.login = login;
+        if let Some(e) = unstored {
+            self.write_backs.run(|| Err(e));
         }
-        if !self.quiet {
-            eprintln!("the kept session has ended; signing in again");
-        }
-        let t = password_sign_in(&self.client, &oauth, &self.login.username, &self.login.password).map_err(|e| {
-            if e.is_auth() {
-                e.with_remedy(format!(
-                    "{BIN} auth login --profile {} --org {} --overwrite with the account's current password",
-                    self.profile.name(),
-                    self.org
-                ))
-            } else {
-                e
-            }
-        })?;
-        self.keep(t, true);
         Ok(())
     }
+}
 
-    fn keep(&mut self, t: Tokens, with_password: bool) {
-        self.login.expires_at = expires_at(&t);
-        self.login.access_token = Some(t.access);
-        if t.refresh.is_some() {
-            self.login.refresh_token = t.refresh;
-        }
-        if with_password {
-            self.login.signed_in_at = Some(crate::time::now_rfc3339());
-        }
+/// How long a renewal's requests may take together. It holds the lock, which
+/// another run waits 75 seconds for.
+const RENEWAL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Whether the sign-in's access token is good for another minute.
+fn fresh(login: &Login) -> bool {
+    login.access_token.is_some() && login.expires_at.is_none_or(|t| t > crate::time::now() + EARLY_SECS)
+}
+
+/// `t` in the sign-in.
+fn keep(login: &mut Login, oauth: &OauthClient, t: Tokens, with_password: bool) {
+    login.client_id = Some(dup(&oauth.id));
+    login.client_secret = Some(dup(&oauth.secret));
+    login.expires_at = expires_at(&t);
+    login.access_token = Some(t.access);
+    if t.refresh.is_some() {
+        login.refresh_token = t.refresh;
+    }
+    if with_password {
+        login.signed_in_at = Some(crate::time::now_rfc3339());
     }
 }
 
@@ -648,6 +770,7 @@ mod tests {
             expires_at: None,
             signed_in_at: Some("2026-01-02T03:04:05Z".into()),
             used_at: None,
+            guard: Default::default(),
         }
     }
 

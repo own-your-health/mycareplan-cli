@@ -16,7 +16,9 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   anything is sent.
 - Stores one vault entry per profile and practice, `<storage name>/<org>`: the
   user name, the password, the web app's OAuth client, the access and
-  refresh tokens, when the access token ends, and two times. The vault
+  refresh tokens, when the access token ends, and two times. Beside them is what
+  came of the last try of the password when it did not sign in: why, when, and a
+  random id of that password, neither the password nor a hash of it. The vault
   (`pk_cli_auth::vault`) is encrypted owner-only files under
   `~/.config/mycareplan/vault/`, with one key in the keychain (service
   `piekstra.mycareplan`, account `vault-key`). A secret never goes on a
@@ -25,8 +27,11 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 - The config file (`0600`) holds the profile names, their storage names and the practices' API
   addresses: no secret, no user name, no record.
 - Every write and removal of a sign-in holds one lock,
-  `~/.config/mycareplan/token-refresh.lock`. A command stores a renewed sign-in only
-  over the one it started with.
+  `~/.config/mycareplan/token-refresh.lock`. A renewal reads the stored sign-in
+  again under it, and one for another account is refused with nothing sent.
+- The stored password is sent by itself only until a try does not sign in, so
+  mycareplan cannot lock the account by repeating it (README, "What needs a
+  person").
 - `auth logout` and `profiles remove` remove what they name and need no vault
   key. With the keychain out of reach both stop with nothing removed. `auth
   reset` removes every sign-in and the vault key, for every `--config`, since

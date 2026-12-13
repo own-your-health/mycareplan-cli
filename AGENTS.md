@@ -12,6 +12,7 @@ pinned to tags.
 | `src/cli.rs` | The command tree |
 | `src/app.rs` | Dispatch; `profiles`, `orgs`, `config`, `info` |
 | `src/orgs.rs` | Practices: the API root and its checks |
+| `src/password_guard.rs` | What came of the last try of the stored password, and whether a run may send it |
 | `src/api.rs` | The API client: the OAuth client from the web app's script, the password and refresh grants, bearer reads held to the API's root |
 | `src/auth.rs` | `auth *`, and `Reader`: reads that renew the token by themselves |
 | `src/session.rs` | The vault entries (the one seam that knows where secrets live) |
@@ -40,8 +41,9 @@ missing one is exit 2 naming the configured ones.
 
 The vault entry is `<storage name>/<org>` (`StoredProfile::storage()`), never the
 profile's name, which a rename changes. Every write and removal of a sign-in
-goes through `LoginStore::lock`, which is not re-entrant. A read stores its
-sign-in back with `put_back` only, over the sign-in it started with. `auth
+goes through `LoginStore::lock`, which is not re-entrant. A read stores its time
+with `put_back` only, which changes the entry as it is stored then: its tokens
+can be newer than the read's. `auth
 login` stops with nothing changed when `held` returns an error: the keychain did
 not give the key. `auth logout`, `profiles remove` and `auth reset` remove
 without reading an entry and need no key; removing a leftover reads the key
@@ -52,6 +54,13 @@ first.
 Read `docs/api.md` before changing a request. A refused password counts
 toward the account's lock: never retry a refused sign-in, and renew at most
 once per command (`Reader`).
+
+A renewal runs inside `LoginStore::renew`, which reads the stored sign-in again
+under the lock. The stored password goes through `send_password` only
+(`src/password_guard.rs`, which knows no portal): it is on record before it is
+sent, and a try that did not sign in stops the next run. `Client::password_grant`
+says what an answer means. A new error of the portal is `Unsigned::untried` only
+when it shows that the password was not judged.
 
 ## Tests are offline, always
 

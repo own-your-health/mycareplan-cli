@@ -45,6 +45,15 @@ username=<user name>&password=<password>&grant_type=password
   (`https://api.qure4u.com/doc/grunttypes/grant_oauth_two_factor`). Not
   supported yet.
 
+What an answer to the password grant says of a stored password:
+
+| Answer | Next command |
+|---|---|
+| `invalid_grant` | does not send it (`refused`) |
+| `auth_code` | does not send it (`needs_person`): each grant can send a code |
+| none after the request went out, or a 200 that does not read | sends it once more after 15 minutes, then no more (`outcome_unknown`) |
+| another 400 or 401, 429, a 5xx, no connection | sends it: the password was not judged |
+
 ## Sessions
 
 Reads under `/api/` carry `Authorization: Bearer <access_token>`; 401 when
@@ -52,7 +61,9 @@ it has ended. Renewal is the same endpoint and client:
 `grant_type=refresh_token&refresh_token=<refresh_token>` (the web app sends
 it as JSON; form-encoded works the same). `mycareplan` renews a minute
 before `expires_in` runs out, or on a 401, once per command, and signs in
-with the password when the refresh token is refused.
+with the password when the refresh token is refused. Both run under mycareplan's
+lock, together at most 60 seconds. Whether a spent refresh token is retired is
+not known, so no two commands spend one.
 
 ## Reading
 

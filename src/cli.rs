@@ -108,6 +108,18 @@ pub enum AuthCmd {
     /// Whether a sign-in is stored for --profile and --org, and when it was
     /// last used (auth-status/v1). Sends no request.
     Status(OrgArg),
+    /// Send the stored password once more, after a try that did not sign in
+    /// stopped the commands from doing so (auth-retry/v1): no answer came twice,
+    /// or the password is right again. `auth status` says why they stopped. Asks
+    /// first; without a terminal it needs --force (exit 6). For another password
+    /// use `auth login --overwrite`.
+    Retry {
+        #[command(flatten)]
+        org: OrgArg,
+        /// Do not ask.
+        #[arg(long)]
+        force: bool,
+    },
     /// Remove the stored user name, password and tokens for --profile and
     /// --org (auth-logout/v1).
     Logout(OrgArg),
@@ -129,7 +141,7 @@ pub struct LoginCmd {
     /// The MyCarePlan account's user name (not always its email address).
     #[arg(
         long,
-        value_name = "NAME",
+        value_name = "USERNAME",
         conflicts_with = "username_op",
         required_unless_present = "username_op"
     )]

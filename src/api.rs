@@ -11,14 +11,17 @@
 //! anywhere else is refused before it is sent, so neither the password nor
 //! a token leaves it. No redirect is followed.
 
-use std::time::Duration;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
-use pk_cli_core::CliError;
+use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 use reqwest::blocking::Client as Http;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
+
+use crate::password_guard::{Unsigned, Why};
 
 /// What every request says it is.
 pub const USER_AGENT: &str = concat!(
@@ -83,18 +86,12 @@ pub struct Tokens {
     pub expires_in: Option<u64>,
 }
 
-/// How a password grant ended.
-pub enum Granted {
-    Tokens(Tokens),
-    /// The account has two-factor sign-in on: the answer is an `auth_code`
-    /// to redeem with a code sent to the person. Not supported yet.
-    SecondFactor,
-}
-
 /// A client of one API root.
 pub struct Client {
     root: String,
     http: Http,
+    /// When every request has to be over, inside [`Client::within`].
+    until: Cell<Option<Instant>>,
 }
 
 impl Client {
@@ -111,6 +108,7 @@ impl Client {
         Ok(Client {
             root: root.trim_end_matches('/').to_string(),
             http,
+            until: Cell::new(None),
         })
     }
 
@@ -152,10 +150,41 @@ impl Client {
                 || u.path().starts_with(&format!("{}/", r.path().trim_end_matches('/'))))
     }
 
+    /// Run `requests` with one time limit for all of them. A renewal holds the
+    /// lock, and has to be done before another run gives up waiting for it.
+    pub fn within<T>(&self, limit: Duration, requests: impl FnOnce() -> T) -> T {
+        self.until.set(Some(Instant::now() + limit));
+        let done = requests();
+        self.until.set(None);
+        done
+    }
+
     fn send(&self, req: reqwest::blocking::RequestBuilder) -> Result<Answer, CliError> {
-        let resp = req
-            .send()
-            .map_err(|e| CliError::Upstream(format!("could not reach the API: {}", e.without_url())))?;
+        self.try_send(req).map_err(|(_, e)| e)
+    }
+
+    /// [`send`](Self::send), and whether the request can have reached the API.
+    fn try_send(&self, req: reqwest::blocking::RequestBuilder) -> Result<Answer, (bool, CliError)> {
+        let req = match self.until.get() {
+            None => req,
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err((
+                        false,
+                        CliError::Upstream("the API took too long to renew the sign-in".into()),
+                    ));
+                }
+                req.timeout(left)
+            }
+        };
+        let resp = req.send().map_err(|e| {
+            let sent = !(e.is_connect() || e.is_builder());
+            (
+                sent,
+                CliError::Upstream(format!("could not reach the API: {}", e.without_url())),
+            )
+        })?;
         let status = resp.status().as_u16();
         let content_type = resp
             .headers()
@@ -163,15 +192,21 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         if resp.content_length().is_some_and(|n| n > MAX_BODY) {
-            return Err(CliError::Upstream(format!("the API's answer is over {MAX_BODY} bytes")));
+            return Err((
+                true,
+                CliError::Upstream(format!("the API's answer is over {MAX_BODY} bytes")),
+            ));
         }
         let mut body = Vec::new();
         use std::io::Read;
         resp.take(MAX_BODY + 1)
             .read_to_end(&mut body)
-            .map_err(|e| CliError::Upstream(format!("reading the API's answer: {e}")))?;
+            .map_err(|e| (true, CliError::Upstream(format!("reading the API's answer: {e}"))))?;
         if body.len() as u64 > MAX_BODY {
-            return Err(CliError::Upstream(format!("the API's answer is over {MAX_BODY} bytes")));
+            return Err((
+                true,
+                CliError::Upstream(format!("the API's answer is over {MAX_BODY} bytes")),
+            ));
         }
         Ok(Answer {
             status,
@@ -191,7 +226,7 @@ impl Client {
         )
     }
 
-    fn token(&self, client: &OauthClient, form: &[(&str, &str)]) -> Result<Answer, CliError> {
+    fn token(&self, client: &OauthClient, form: &[(&str, &str)]) -> Result<Answer, (bool, CliError)> {
         let basic = base64::engine::general_purpose::STANDARD.encode(format!(
             "{}:{}",
             client.id.expose(),
@@ -202,9 +237,9 @@ impl Client {
             .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
             .collect::<Vec<_>>()
             .join("&");
-        self.send(
+        self.try_send(
             self.http
-                .post(self.url(TOKEN_PATH)?)
+                .post(self.url(TOKEN_PATH).map_err(|e| (false, e))?)
                 .header(AUTHORIZATION, format!("Basic {basic}"))
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header("Accept", "application/json")
@@ -212,46 +247,67 @@ impl Client {
         )
     }
 
-    /// The password grant, as the web app's sign-in sends it.
+    /// The password grant, as the web app's sign-in sends it. A failure says what
+    /// it means for a stored password (docs/api.md, "Signing in").
     pub fn password_grant(
         &self,
         client: &OauthClient,
         username: &Secret,
         password: &Secret,
-    ) -> Result<Granted, CliError> {
-        let a = self.token(
-            client,
-            &[
-                ("username", username.expose()),
-                ("password", password.expose()),
-                ("grant_type", "password"),
-            ],
-        )?;
+    ) -> Result<Tokens, Unsigned> {
+        let unknown = |e| Unsigned::because(Why::OutcomeUnknown, e);
+        let a = self
+            .token(
+                client,
+                &[
+                    ("username", username.expose()),
+                    ("password", password.expose()),
+                    ("grant_type", "password"),
+                ],
+            )
+            .map_err(|(sent, e)| if sent { unknown(e) } else { Unsigned::untried(e) })?;
         match a.status {
             200 => {
-                let v = a.json()?;
-                if v.get("access_token").and_then(Value::as_str).is_none()
-                    && v.get("auth_code").and_then(Value::as_str).is_some()
-                {
-                    return Ok(Granted::SecondFactor);
+                let v = a.json().map_err(unknown)?;
+                let text = |k: &str| v.get(k).and_then(Value::as_str).is_some();
+                if !text("access_token") && text("auth_code") {
+                    let e = CliError::Auth(
+                        "the account has two-factor sign-in on, which this mycareplan does not support yet".into(),
+                    )
+                    .because(Reason::Provider("second_factor"))
+                    .with_remedy("docs/api.md, \"Two-factor sign-in\"");
+                    return Err(Unsigned::because(Why::NeedsPerson, e));
                 }
-                Ok(Granted::Tokens(tokens(&v)?))
+                tokens(&v).map_err(unknown)
             }
-            400 | 401 => Err(CliError::Auth(format!(
-                "MyCarePlan refused the user name and password{}",
-                oauth_error(&a).map(|e| format!(" ({e})")).unwrap_or_default()
-            ))),
-            s => Err(CliError::Upstream(format!("the token endpoint answered {s}"))),
+            400 | 401 => {
+                let code = oauth_error(&a);
+                let said = code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default();
+                // The one error that is about the password.
+                Err(match code.as_deref() {
+                    Some("invalid_grant") => Unsigned::because(
+                        Why::Refused,
+                        CliError::Auth(format!("MyCarePlan refused the user name and password{said}"))
+                            .because(Why::Refused.reason()),
+                    ),
+                    _ => Unsigned::untried(CliError::Auth(format!("MyCarePlan refused the sign-in{said}"))),
+                })
+            }
+            s => Err(Unsigned::untried(CliError::Upstream(format!(
+                "the token endpoint answered {s}"
+            )))),
         }
     }
 
     /// The refresh grant. `Ok(None)` when the refresh token is refused, so
     /// the caller signs in again with the password.
     pub fn refresh_grant(&self, client: &OauthClient, refresh: &Secret) -> Result<Option<Tokens>, CliError> {
-        let a = self.token(
-            client,
-            &[("grant_type", "refresh_token"), ("refresh_token", refresh.expose())],
-        )?;
+        let a = self
+            .token(
+                client,
+                &[("grant_type", "refresh_token"), ("refresh_token", refresh.expose())],
+            )
+            .map_err(|(_, e)| e)?;
         match a.status {
             200 => Ok(Some(tokens(&a.json()?)?)),
             400 | 401 => Ok(None),
