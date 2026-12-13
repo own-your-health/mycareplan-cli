@@ -770,10 +770,10 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
     }
 }
 
-/// The token ends during an export and cannot be renewed: what is left is
-/// skipped, and neither grant is sent again for it.
+/// The token ends during an export and cannot be renewed: the export ends
+/// incomplete there, and neither grant is sent again for what was left.
 #[test]
-fn an_export_renews_once_whatever_it_still_has_to_read() {
+fn an_export_that_cannot_renew_ends_incomplete() {
     let w = signed_in();
     let state = w.mock.state.clone();
     w.mock.on_request("/api/appointments", move || {
@@ -782,9 +782,9 @@ fn an_export_renews_once_whatever_it_still_has_to_read() {
         s.refuse_refresh = true;
         s.password_answer = Some(("429 Too Many Requests", ""));
     });
-    let out = w.read(&["-q", "records", "export", "--ndjson"]).assert();
+    let out = w.read(&["-q", "records", "export", "--ndjson"]).assert().code(5);
     let last = lines(&out).pop().unwrap();
-    assert!(last["skipped"].as_array().unwrap().len() > 2, "{last}");
+    assert_eq!(last["complete"], false, "{last}");
     assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 2));
 }
 

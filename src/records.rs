@@ -201,7 +201,7 @@ pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result
             for tid in thread_ids(&threads) {
                 match thread_messages(reader, &tid) {
                     Ok(m) => pages.push((tid, m)),
-                    Err(e) if e.is_auth() => return Err(e),
+                    Err(e) if reader.over(&e) => return Err(e),
                     Err(e) => unreadable.push(e),
                 }
             }
@@ -673,7 +673,7 @@ pub fn export<W: Write>(
         for s in sections(&acct) {
             let body = match read_section(reader, &s, &pulled_at) {
                 Ok(b) => b,
-                Err(e) if e.is_auth() => return Err(e),
+                Err(e) if reader.over(&e) => return Err(e),
                 Err(e) => {
                     w.skip(Skip::resource(
                         "DocumentReference",
@@ -741,7 +741,7 @@ pub fn export<W: Write>(
                     ))?)?;
                     w.resource(&RawResource::from_value(&binary(&d.fhir_id(), &ct, &bytes, &at))?)?;
                 }
-                Err(e) if e.is_auth() => return Err(e),
+                Err(e) if reader.over(&e) => return Err(e),
                 Err(e) => w.skip(Skip::resource(
                     "DocumentReference",
                     d.fhir_id(),

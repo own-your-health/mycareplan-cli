@@ -330,7 +330,7 @@ fn download_all(reader: &mut Reader, acct: &Account, dir: &Path, json: bool) -> 
                 crate::fsutil::write_private(&path, &bytes)?;
                 done.push(saved(&doc, &path, bytes.len()));
             }
-            Err(e) if e.is_auth() => return Err(e),
+            Err(e) if reader.over(&e) => return Err(e),
             Err(e) => skipped.push(SkippedDocument::new(doc.id.clone(), e.message()).with_code("unreadable")),
         }
     }

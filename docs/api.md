@@ -55,7 +55,8 @@ What an answer to the password grant says of a stored password:
 | another 400 or 401, 429, a 5xx, no connection | sends it: the password was not judged |
 
 Within one command the first renewal that fails is the last: every later request
-of the command gets that failure, and nothing more is sent.
+of the command gets that failure, and nothing more is sent. An export ends
+incomplete there.
 
 ## Sessions
 

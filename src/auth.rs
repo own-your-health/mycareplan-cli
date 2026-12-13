@@ -518,6 +518,12 @@ impl Reader {
         })
     }
 
+    /// Whether `e` ends an export rather than skips one thing: the sign-in is
+    /// refused, or it could not be renewed, and then nothing more can be read.
+    pub fn over(&self, e: &CliError) -> bool {
+        e.is_auth() || self.renewal.failed()
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
