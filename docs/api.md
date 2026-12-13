@@ -116,8 +116,8 @@ The two documents lists name the same files by the same `href`;
 Every resource carries `meta.source` `mycareplan:api` and the tag
 `mapped-from-patient-app`. `--since` bounds the PDFs, the Encounters and the
 Observations; the lists are always written. A list, thread or file that
-cannot be read is a skip in the trailer; a refused sign-in ends the stream
-incomplete.
+cannot be read is a skip in the trailer; a refused sign-in, or a sign-in that
+cannot be renewed, ends the stream incomplete.
 
 ## Traps
 

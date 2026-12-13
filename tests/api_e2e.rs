@@ -771,21 +771,48 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
     }
 }
 
-/// The token ends during an export and cannot be renewed: the export ends
-/// incomplete there, and neither grant is sent again for what was left.
-#[test]
-fn an_export_that_cannot_renew_ends_incomplete() {
-    let w = signed_in();
+/// The token ends while `path` is read, and the password grant answers a 429.
+fn token_ends_at(w: &Env, path: &'static str) {
     let state = w.mock.state.clone();
-    w.mock.on_request("/api/appointments", move || {
+    w.mock.on_request(path, move || {
         let mut s = state.lock().unwrap();
         s.access = Some("ended".into());
         s.refuse_refresh = true;
         s.password_answer = Some(("429 Too Many Requests", ""));
     });
-    let out = w.read(&["-q", "records", "export", "--ndjson"]).assert().code(5);
-    let last = lines(&out).pop().unwrap();
-    assert_eq!(last["complete"], false, "{last}");
+}
+
+/// The token ends during an export and cannot be renewed, at a list, a thread or
+/// a document: the export ends incomplete there (exit 5), nothing after it is
+/// asked for, and neither grant is sent again for what was left.
+#[test]
+fn an_export_that_cannot_renew_ends_incomplete() {
+    for path in ["/api/appointments", "/threads/77/messages", "/api/v8/attachment/"] {
+        let w = signed_in();
+        token_ends_at(&w, path);
+        let out = w.read(&["-q", "records", "export", "--ndjson"]).assert().code(5);
+        let last = lines(&out).pop().unwrap();
+        assert_eq!(last["complete"], false, "{path}: {last}");
+        assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 2), "{path}");
+        let requests = w.mock.requests();
+        let at = requests.iter().position(|r| r.contains(path)).unwrap();
+        let after = &requests[at + 1..];
+        assert!(after.iter().all(|r| r.contains("/oauth/")), "{path}: {after:?}");
+    }
+}
+
+/// `documents download --all` stops there too, rather than skip every file that
+/// is left.
+#[test]
+fn a_download_that_cannot_renew_stops() {
+    let w = signed_in();
+    token_ends_at(&w, "/api/v8/attachment/");
+    let dir = w.config.join("downloads");
+    let to = dir.to_str().unwrap();
+    w.read(&["documents", "download", "--all", "-o", to]).assert().code(5);
+    let asked = w.mock.requests();
+    let asked = asked.iter().filter(|r| r.contains("/api/v8/attachment/"));
+    assert_eq!(asked.count(), 1);
     assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 2));
 }
 

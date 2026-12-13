@@ -171,8 +171,8 @@ pub struct SectionBody {
 }
 
 /// Read one section. A thread that will not read is left out of the
-/// transcript and named in `unreadable_threads`; a refused sign-in is an
-/// error.
+/// transcript and named in `unreadable_threads`; a refused sign-in, or
+/// one that cannot be renewed, is an error.
 pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result<SectionBody, CliError> {
     let ser = |v: &Value| serde_json::to_vec_pretty(v).map_err(|e| CliError::Other(format!("serializing: {e}")));
     match s.id.as_str() {
