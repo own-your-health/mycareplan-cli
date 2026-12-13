@@ -680,7 +680,9 @@ impl Reader {
                         // Nothing was sent: the error says itself what to do.
                         _ if !sent.get() => e,
                         // The first run it happened to says what to do too.
-                        Some(b) if e.remedy().is_none() => e.with_remedy(way_on(profile, org, b)),
+                        Some(b) if b.why != Why::OutcomeUnknown || e.remedy().is_none() => {
+                            e.with_remedy(way_on(profile, org, b))
+                        }
                         // Not about the password: a sign-in also reads the web
                         // app's OAuth client again.
                         None if e.is_auth() && e.remedy().is_none() => e.with_remedy(sign_in_again(profile, org)),

@@ -87,8 +87,8 @@ never picked for you.
   lasts until the password changes.
 - Failed sign-ins can lock an account, so mycareplan stops sending the stored
   password by itself once MyCarePlan refuses it, asks for a code, or twice in a
-  row gives no readable answer (the second time at least 15 minutes after the
-  first). Commands are exit 3 then. A rate limit, a server error or no connection
+  row gives no answer mycareplan understands (the second time at least 15 minutes
+  after the first). Commands are exit 3 then. A rate limit, a server error or no connection
   does not count.
   `auth status` says what happened. `auth login --overwrite` stores the
   account's current password and goes on; `auth retry` sends the stored one once
@@ -187,6 +187,15 @@ sign-ins and settings. Scripts change where they relied on one of these:
 - `auth login` asks the keychain before it reads the password.
 - A read whose renewed sign-in could not be stored succeeds with a warning. It
   failed.
+- `error.reason` `second_factor` is now `password_needs_person`. A refused
+  password has `password_refused`; it had no reason. Both stay exit 3, from `auth
+  login` too.
+- `records export` ends incomplete and `documents download --all` stops, both
+  with exit 5, when the renewal fails partway for another reason than a refusal
+  (a server error, no connection). They skipped what was left and were exit 0.
+- `auth status --json`: `authenticated` and `renews` are false once the stored
+  password is held back and the token has ended. They were true whenever a sign-in
+  was stored.
 - A stored password that MyCarePlan refused, or asked a code for, is not sent
   again by the next command. Each one sent it again, which could lock the account. Going back to v0.2.0
   does that again.

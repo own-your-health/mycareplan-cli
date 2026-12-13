@@ -60,9 +60,11 @@ retry` does, after asking or with `--force`), and renew at most once per command
 A renewal runs inside `LoginStore::renew`, which reads the stored sign-in again
 under the lock. The stored password goes through `send_password` only
 (`src/password_guard.rs`, which knows no portal): it is on record before it is
-sent, and a try that did not sign in stops the next run.
-`Client::password_grant` says what an answer means. A new error of the portal is
-`Unsigned::untried` only when it shows that the password was not judged.
+sent, and a try that did not sign in stops the next run. After a first try with
+no readable answer a command sends it once more, 15 minutes later; a try that
+was not judged stops nothing. `Client::password_grant` says what an answer
+means. A new error of the portal is `Unsigned::untried` only when it shows that
+the password was not judged.
 
 ## Tests are offline, always
 

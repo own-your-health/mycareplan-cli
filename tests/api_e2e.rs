@@ -144,7 +144,30 @@ fn two_factor_sign_in_is_exit_3_naming_it() {
     env.mock.set(|s| s.second_factor = true);
     env.login(PASSWORD)
         .code(3)
-        .stdout(predicates::str::contains("two-factor"));
+        .stdout(predicates::str::contains("two-factor").and(predicates::str::contains("\"remedy\"")));
+}
+
+/// The run that a code or a refusal stops says what to do, as the commands it
+/// stops do.
+#[test]
+fn what_to_do_is_named_at_once() {
+    for refused in [false, true] {
+        let w = signed_in();
+        w.mock.expire_access();
+        w.mock.set(|s| {
+            s.refuse_refresh = true;
+            s.second_factor = !refused;
+            s.password = refused.then_some("another one");
+        });
+        let remedy = || {
+            let out = w.read(&["patients", "list", "--json"]).assert().code(3);
+            json_of(&out)["error"]["remedy"].as_str().unwrap().to_string()
+        };
+        let first = remedy();
+        assert!(first.contains("mycareplan auth login --overwrite"), "{first}");
+        assert_eq!(remedy(), first);
+        assert_eq!(w.mock.password_grants(), 2);
+    }
 }
 
 #[test]

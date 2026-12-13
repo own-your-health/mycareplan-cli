@@ -31,8 +31,9 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   again under it, and one for another account is refused with nothing sent.
 - The stored password is not sent again by itself once MyCarePlan refuses it or
   asks for a code, and after a try with no readable answer only once more, 15
-  minutes later. Other failures (another 400 or 401, a 429, a 5xx, no
-  connection) do not judge the password, and a later command sends it again.
+  minutes later. OAuth's other own errors, a 429, a 5xx and no connection do not
+  judge the password, and a later command sends it again. Any other answer
+  mycareplan does not know counts like no answer.
 - `auth logout` and `profiles remove` remove what they name and need no vault
   key. With the keychain out of reach both stop with nothing removed. `auth
   reset` removes every sign-in and the vault key, for every `--config`, since

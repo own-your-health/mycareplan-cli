@@ -275,7 +275,10 @@ impl Client {
                         "the account has two-factor sign-in on, which this mycareplan does not support yet".into(),
                     )
                     .because(Why::NeedsPerson.reason())
-                    .with_remedy("docs/api.md, \"Two-factor sign-in\"");
+                    .with_remedy(
+                        "read this account on MyCarePlan's own page, or turn two-factor sign-in off there and run \
+                         `mycareplan auth login --overwrite` with the profile and practice",
+                    );
                     return Err(Unsigned::because(Why::NeedsPerson, e));
                 }
                 tokens(&v).map_err(unknown)
@@ -288,7 +291,11 @@ impl Client {
                     Some("invalid_grant") => Unsigned::because(
                         Why::Refused,
                         CliError::Auth(format!("MyCarePlan refused the user name and password{said}"))
-                            .because(Why::Refused.reason()),
+                            .because(Why::Refused.reason())
+                            .with_remedy(
+                                "check them on MyCarePlan's own page before trying again: repeated failures can lock the \
+                                 account",
+                            ),
                     ),
                     Some(
                         "invalid_client"
