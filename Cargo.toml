@@ -1,7 +1,7 @@
 [package]
 name = "mycareplan-cli"
 description = "Unofficial read-only CLI that downloads a patient's own records from Qure4u's MyCarePlan patient app, as white-labeled by a medical practice (health-records/v1)."
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 # pk-cli-auth's vault lock uses File::try_lock (1.89).
 rust-version = "1.89"
@@ -19,15 +19,15 @@ name = "mycareplan"
 path = "src/main.rs"
 
 [dependencies]
-# Every pk-cli-* on the cli-common tag medical-common v0.6.13 builds on, so
+# Every pk-cli-* on the cli-common tag medical-common v0.6.17 builds on, so
 # each shared crate is compiled once.
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1", features = ["reqwest"] }
-pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
-pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.39.1" }
-pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.13" }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0", features = ["reqwest"] }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.17" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
@@ -41,6 +41,7 @@ sha2 = "0.10"
 libc = "0.2"
 
 [dev-dependencies]
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.17", features = ["test-util"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"

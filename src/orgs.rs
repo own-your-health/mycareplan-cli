@@ -113,8 +113,8 @@ pub fn parse_name(name: &str) -> Result<String, CliError> {
     }
 }
 
-/// The practice a command reads: `--org` (or `MYCAREPLAN_ORG`), which must
-/// be configured. Never picked when not given, even when one is configured.
+/// The practice a command reads: `--org`, which must be
+/// configured. Never picked when not given, even when one is configured.
 pub fn resolve<'a>(given: Option<&str>, orgs: &'a Orgs) -> Result<(String, &'a Org), CliError> {
     let names = || orgs.keys().cloned().collect::<Vec<_>>().join(", ");
     let Some(name) = given.map(str::trim).filter(|s| !s.is_empty()) else {

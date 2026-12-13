@@ -171,8 +171,8 @@ pub struct SectionBody {
 }
 
 /// Read one section. A thread that will not read is left out of the
-/// transcript and named in `unreadable_threads`; a refused sign-in is an
-/// error.
+/// transcript and named in `unreadable_threads`; a refused sign-in, or
+/// one that cannot be renewed, is an error.
 pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result<SectionBody, CliError> {
     let ser = |v: &Value| serde_json::to_vec_pretty(v).map_err(|e| CliError::Other(format!("serializing: {e}")));
     match s.id.as_str() {
@@ -201,7 +201,7 @@ pub fn read_section(reader: &mut Reader, s: &Section, pulled_at: &str) -> Result
             for tid in thread_ids(&threads) {
                 match thread_messages(reader, &tid) {
                     Ok(m) => pages.push((tid, m)),
-                    Err(e) if e.is_auth() => return Err(e),
+                    Err(e) if reader.over(&e) => return Err(e),
                     Err(e) => unreadable.push(e),
                 }
             }
@@ -673,7 +673,7 @@ pub fn export<W: Write>(
         for s in sections(&acct) {
             let body = match read_section(reader, &s, &pulled_at) {
                 Ok(b) => b,
-                Err(e) if e.is_auth() => return Err(e),
+                Err(e) if reader.over(&e) => return Err(e),
                 Err(e) => {
                     w.skip(Skip::resource(
                         "DocumentReference",
@@ -741,7 +741,7 @@ pub fn export<W: Write>(
                     ))?)?;
                     w.resource(&RawResource::from_value(&binary(&d.fhir_id(), &ct, &bytes, &at))?)?;
                 }
-                Err(e) if e.is_auth() => return Err(e),
+                Err(e) if reader.over(&e) => return Err(e),
                 Err(e) => w.skip(Skip::resource(
                     "DocumentReference",
                     d.fhir_id(),

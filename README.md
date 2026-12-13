@@ -73,6 +73,10 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 #    or straight into medrec: medrec import --from mycareplan ...
 ```
 
+Every command that uses a sign-in takes `--profile` and `--org`. Neither has a
+default, no environment variable names one, and a lone profile or practice is
+never picked for you.
+
 ## What needs a person, and how long a sign-in lasts
 
 - Making the MyCarePlan account, and its user name and password, is yours.
@@ -81,16 +85,22 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
   lasts about an hour; the next command renews it by itself with the refresh
   token, or signs in again with the stored password. A sign-in therefore
   lasts until the password changes.
-- Failed sign-ins can lock an account. mycareplan renews at most once per
-  command and stops on a refused password.
+- Failed sign-ins can lock an account, so mycareplan stops sending the stored
+  password by itself once MyCarePlan refuses it, asks for a code, or twice in a
+  row gives no answer mycareplan understands (the second time at least 15 minutes
+  after the first). Commands are exit 3 then. A rate limit, a server error or no connection
+  does not count.
+  `auth status` says what happened. `auth login --overwrite` stores the
+  account's current password and goes on; `auth retry` sends the stored one once
+  more.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `profiles list\|add\|remove` | The logins (`profile-list/v1`). Removing one removes its stored sign-ins |
+| `profiles list\|add\|rename\|remove\|leftovers` | The logins, and what is kept that no profile has (`profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1`). Removing one removes its stored sign-ins |
 | `orgs list\|add\|remove` | The practices (`org-list/v1`) |
-| `auth login\|status\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself |
+| `auth login\|status\|retry\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself, and has in `password_block` the last try of the stored password that did not sign in (`reason`, `at`, and `again_at` where a command may try once more). `authenticated` is false while that holds the password back and the token has ended; after `again_at` it does not. `retry` asks, then sends the stored password once more (`auth-retry/v1`). With nothing to retry it sends nothing, is exit 0 and prints `"sent": false`; `signed_in` then says only that a sign-in is stored, not that the password was accepted |
 | `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
 | `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every other list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
 | `documents list` | The lists, then the signed documents, newest first (`document-list/v1`); `--since`, `--until`, `--limit` |
@@ -98,8 +108,17 @@ mycareplan records export --profile alex --org clinic --ndjson > /dev/null
 | `api GET <PATH>` | One read on the API as the profile; the answer as the API sends it |
 | `config path\|show`, `info`, `completions`, `self-update` | As in every family CLI |
 
-`--json` gives one JSON document per command. Exit codes: 0 ok, 2 usage,
-3 sign-in, 4 not found, 5 MyCarePlan, 6 confirmation needed.
+`--json` gives one JSON document per command.
+
+| Exit code | When |
+| --- | --- |
+| 0 | ok |
+| 1 | other errors. `auth retry` when another command tried or stored a password while it was asking (`error.reason` is `password_state_changed`; nothing was sent). From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 2 | usage |
+| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. The first two are also the reasons when this command's own try, or `auth login`, gets that answer. `account_mismatch`: the profile was signed in as another account while the command ran; nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 4 | not found |
+| 5 | MyCarePlan or the network failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another mycareplan held the lock on the stored sign-ins for too long. After that last one `auth logout` has deleted the sign-in: run it again to finish |
+| 6 | a command that asks first (`auth retry`, `auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
 
 Past appointments become FHIR `Encounter`s and vitals of known kinds become
 `Observation`s with LOINC codes. The messages are one plain-text transcript.
@@ -119,6 +138,73 @@ exported.
   the keychain once.
 - `mycareplan` sends the password and tokens only to the configured API on
   `my-care-plan.com`.
+
+### Profiles
+
+What mycareplan keeps for a profile is a sign-in per practice, the vault entry `<storage name>/<practice>`.
+
+A storage name is a profile's own and never changes: the name the profile was
+added with, or for one added since `profiles rename` came, that name and 16
+random hex digits (`storage_name` in the config). So a profile removed and
+added again, or a config made anew, starts signed out.
+
+`profiles leftovers` lists what is kept that no profile in this config has, and
+`--remove <STORAGE_NAME>` deletes one after asking. Another `--config` of yours
+may still use a listed one.
+
+`medrec refresh` finds a source's login by the profile's name. After a rename,
+bind the source again: `medrec --profile <FOLDER> refresh add --source <ID>
+--provider-profile <NEW NAME>`.
+
+A command renews its sign-in under a lock and reads the stored one again there,
+so it takes what another command renewed meanwhile, a new password included, and
+two never spend one refresh token. After a read it stores the time of the read
+and nothing else, not over another sign-in and not for a profile that was
+removed meanwhile; then it says nothing. When storing fails for another reason,
+such as a lock held too long, the command goes on with a warning.
+
+`profiles remove` removes the profile's sign-ins at the practices in this
+config. One stored through another `--config`, at a practice this one does not
+have, stays: the command says so, and `profiles leftovers` lists it.
+
+### Upgrading
+
+Nothing to do for sign-ins: the profiles you have keep their names,
+sign-ins and settings. Scripts change where they relied on one of these:
+
+- `MYCAREPLAN_PROFILE` is not read. Pass `--profile`.
+- `profiles add` and `profiles remove` print `profile-change/v1`.
+- `profiles add` of a configured profile is exit 2 (it was 0), and `profiles
+  remove` of one that is not is exit 2 (it was 4). A setup step that may run
+  twice checks `profiles list --json` first.
+- `profiles remove` removes the sign-ins at the practices in this config, and
+  says when one stays. It removed every one of the profile's.
+- A keychain that is out of reach (the process outlived its login session, or
+  runs with another HOME) is exit 5 (it was 1), with `error.reason`
+  `keychain_unreachable`. A vault key that was not given is exit 1 as before,
+  now with `error.reason` `key_not_read`.
+- `MYCAREPLAN_ORG` is not read either. Pass `--org`.
+- `auth login` asks the keychain before it reads the password.
+- A read whose renewed sign-in could not be stored succeeds with a warning. It
+  failed.
+- `error.reason` `second_factor` is now `password_needs_person`. A refused
+  password has `password_refused`; it had no reason. Both stay exit 3, from `auth
+  login` too.
+- `records export` ends incomplete and `documents download --all` stops, both
+  with exit 5, when the renewal fails partway for another reason than a refusal
+  (a server error, no connection). They skipped what was left and were exit 0.
+- `auth status --json`: `authenticated` and `renews` are false once the stored
+  password is held back and the token has ended. They were true whenever a sign-in
+  was stored.
+- A stored password that MyCarePlan refused, or asked a code for, is not sent
+  again by the next command. Each one sent it again, which could lock the account. Going back to v0.2.0
+  does that again.
+
+Going back to v0.2.0 works until a profile is added or renamed. After that
+v0.2.0 refuses the config (exit 1, "was written by a newer version") and
+changes nothing. Before going back, remove each profile added since and rename
+each renamed one back, with this release. A profile removed for this is added
+and signed in again there.
 
 ## License
 

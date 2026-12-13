@@ -51,12 +51,12 @@ dev:
 # target/smoke-config with its key in a file there, and MYCAREPLAN_TEST_API_ROOT
 # points every practice at a closed local port.
 SMOKE_CONFIG := $(CURDIR)/target/smoke-config
-HERMETIC := MYCAREPLAN_KEYCHAIN_SERVICE=piekstra.mycareplan.hermetic-tests XDG_CONFIG_HOME=$(SMOKE_CONFIG) \
+HERMETIC := HOME=$(SMOKE_CONFIG)/home MYCAREPLAN_KEYCHAIN_SERVICE=piekstra.mycareplan.hermetic-tests XDG_CONFIG_HOME=$(SMOKE_CONFIG) \
 	MYCAREPLAN_TEST_API_ROOT=http://127.0.0.1:9
 smoke: build
 	@./target/debug/$(BIN) --version >/dev/null
-	@env -u MYCAREPLAN_PROFILE ./target/debug/$(BIN) info >/dev/null
-	@env -u MYCAREPLAN_PROFILE ./target/debug/$(BIN) completions bash >/dev/null
+	@./target/debug/$(BIN) info >/dev/null
+	@./target/debug/$(BIN) completions bash >/dev/null
 	@rm -rf "$(SMOKE_CONFIG)"
 	@$(HERMETIC) ./target/debug/$(BIN) -q profiles add smoke >/dev/null
 	@$(HERMETIC) ./target/debug/$(BIN) -q orgs add clinic >/dev/null
@@ -64,7 +64,7 @@ smoke: build
 	@$(HERMETIC) ./target/debug/$(BIN) -q api GET /api/x --profile smoke --org clinic --json >/dev/null 2>&1; \
 		test $$? -eq 3 || { echo "smoke: a read without a sign-in did not exit 3"; exit 1; }
 	@for c in "auth login" "auth status" "auth logout" "auth reset" "profiles list" "profiles add" \
-		"profiles remove" "orgs list" "orgs add" "orgs remove" api "config path" "config show"; do \
+		"profiles rename" "profiles remove" "profiles leftovers" "orgs list" "orgs add" "orgs remove" api "config path" "config show"; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"
 

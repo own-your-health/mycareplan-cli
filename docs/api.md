@@ -45,6 +45,19 @@ username=<user name>&password=<password>&grant_type=password
   (`https://api.qure4u.com/doc/grunttypes/grant_oauth_two_factor`). Not
   supported yet.
 
+What an answer to the password grant says of a stored password:
+
+| Answer | Next command |
+|---|---|
+| `invalid_grant` | does not send it (`refused`) |
+| `auth_code` | does not send it (`needs_person`): each grant can send a code |
+| none after the request went out, a 200 that does not read, or any answer not in this table | sends it once more after 15 minutes, then no more (`outcome_unknown`) |
+| another of OAuth's own errors (`invalid_client`, `invalid_request`, `invalid_scope`, `unauthorized_client`, `unsupported_grant_type`), 429, a 5xx, no connection | sends it: the password was not judged |
+
+Within one command the first renewal that fails is the last: every later request
+of the command gets that failure, and nothing more is sent. An export ends
+incomplete there.
+
 ## Sessions
 
 Reads under `/api/` carry `Authorization: Bearer <access_token>`; 401 when
@@ -52,7 +65,9 @@ it has ended. Renewal is the same endpoint and client:
 `grant_type=refresh_token&refresh_token=<refresh_token>` (the web app sends
 it as JSON; form-encoded works the same). `mycareplan` renews a minute
 before `expires_in` runs out, or on a 401, once per command, and signs in
-with the password when the refresh token is refused.
+with the password when the refresh token is refused. Both run under mycareplan's
+lock, together at most 60 seconds. Whether a spent refresh token is retired is
+not known, so no two commands spend one.
 
 ## Reading
 
@@ -101,8 +116,8 @@ The two documents lists name the same files by the same `href`;
 Every resource carries `meta.source` `mycareplan:api` and the tag
 `mapped-from-patient-app`. `--since` bounds the PDFs, the Encounters and the
 Observations; the lists are always written. A list, thread or file that
-cannot be read is a skip in the trailer; a refused sign-in ends the stream
-incomplete.
+cannot be read is a skip in the trailer; a refused sign-in, or a sign-in that
+cannot be renewed, ends the stream incomplete.
 
 ## Traps
 

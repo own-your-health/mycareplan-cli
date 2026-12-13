@@ -1,0 +1,18 @@
+{
+  "config": {
+    "profiles": {
+      "adult1": {},
+      "adult2": {}
+    },
+    "orgs": {
+      "clinic": {
+        "api": "https://api.my-care-plan.com"
+      }
+    }
+  },
+  "vault": {
+    "85fd4ccab2e5507dd18ed0b0a942f70a702bab508e53cd5c10e592839d5620c2.pkv": "UEtWMS8iVxOIXekzua6e4kPhBEUChhJcM8tMaTpg8CH3ZEDmWPtPcz2AKAVJk/DEOt+3azzFL+oAprGhu2iqjD64LXfA2X03ML6Tp+YWA3ZDvFXbgCauIOz9N+a3458pTLsRIyh1Z/fz5oQJ4yF07d6UHWYNqlgqDgyw/EkP8qayHdrI2siC5ekbfUdxn2zyheWROYP1XFgazv3s0G0ED1TwKtmFhz0l6/QzxG7OfqHdrWeyEbFB/nHNCCH7qsqHvacpwfkQNWfoUEupTt2FvLF29oIj/cslKjJ69gr2Y/nV4PgWuCH/DU69qeHweqxB8Lb9HGnWpP4aJRuZYCbb9oiE/EvRKfBG3Dn8rlQXLnd/VUxvqQuU5h3GfwDZ+xzpOD29fmMugNq5qoy6g4kdIW3gE8aub5Wd/wxKI2vyzw==",
+    "e8b1839c907e1c3a3d36cbca919431a6e3217e9ea99412239a5170c978048f58.pkv": "UEtWMWNB44O15sb0yOwITDyQKC7440lP4PfwpkdFI6vc1077QdVL96qHrMXlz3G3Wp32EbIkCyf2ed7snIrSkAWqfW/29FEkCM0Uhnje6Hmoj8iPjjJtb+1t2wIbCnBS1bHBOpAEfd6kJGlMW2lTKHXGCPufVbomVy9BeYzPlpd2RU9DU234uWxXHPtHCz6mbGDoB/sj+uYB1crSqmqDSgmZGdrI+GADXTKHr5xUM19FBk7pWu9Mt6sZTz6pvwJLVHWzha9oOTStrVIv/KHxte/+Xlk5n1xPJQOgnHvg6/4wB6DjII95ar4CTjF7bFGiq3EsRxIV1yCJUJJ6up/opqemvpUoIq3uCaOtWotyJGtHEQ+1h0AABW9CJBtR4Q/A6i2DGilr/0XSa3Vg5wZhM0nMrEqFUpuY1iC/VCMYkQ=="
+  },
+  "vault_key": "{\"format\":1,\"key\":\"abababababababababababababababababababababababababababababababab\"}"
+}
