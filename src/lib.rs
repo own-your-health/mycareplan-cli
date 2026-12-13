@@ -11,6 +11,7 @@ pub mod mapping;
 pub mod orgs;
 pub mod password_guard;
 pub mod read;
+pub mod reauth;
 pub mod records;
 pub mod session;
 pub mod time;

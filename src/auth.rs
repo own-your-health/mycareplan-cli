@@ -24,7 +24,8 @@ use crate::api::{self, dup, Answer, Client, OauthClient, Tokens};
 use crate::app::configured;
 use crate::cli::{LoginCmd, BIN};
 use crate::orgs::Org;
-use crate::password_guard::{send_password, PasswordBlock, PasswordGuard, Why};
+use crate::password_guard::{send_password, PasswordBlock, PasswordGuard, Sender, Why};
+use crate::reauth::RunRenewal;
 use crate::session::{self, Login, LoginStore, Seen};
 
 /// For the tests and the smoke run only, with [`session::KEYCHAIN_SERVICE_ENV`]
@@ -306,9 +307,9 @@ pub fn retry(
         block.why.said()
     );
     confirm::confirm(force, &question)?;
-    reader.retry()?;
+    reader.renew(Sender::Person)?;
     if common.json {
-        output::json(&json!({ "schema": "auth-retry/v1", "signed_in": true }));
+        output::json(&json!({ "schema": "auth-retry/v1", "org": org_name, "signed_in": true }));
     } else if !common.quiet {
         eprintln!("signed in; commands sign in by themselves again");
     }
@@ -452,6 +453,7 @@ pub struct Reader {
     /// Whether this run has asked for a token already: one refused after that
     /// is an error, not another sign-in.
     renewed: bool,
+    renewal: RunRenewal,
 }
 
 /// A run's writes of its sign-in back to the vault. The read each follows went
@@ -512,6 +514,7 @@ impl Reader {
             client,
             quiet,
             renewed: false,
+            renewal: RunRenewal::default(),
         })
     }
 
@@ -525,14 +528,14 @@ impl Reader {
     pub fn get(&mut self, path: &str) -> Result<Answer, CliError> {
         self.client.url(path)?;
         if !fresh(&self.login) {
-            self.renew()?;
+            self.renew(Sender::Run)?;
         }
         let mut answer = self.client.get(path, &self.token())?;
         // Twice: what the first renewal found can be another run's token, which
         // the API may have ended since.
         for _ in 0..2 {
             if answer.status == 401 && !self.renewed {
-                self.renew()?;
+                self.renew(Sender::Run)?;
                 answer = self.client.get(path, &self.token())?;
             }
         }
@@ -555,21 +558,6 @@ impl Reader {
                     stored.used_at = Some(crate::time::now_rfc3339());
                 })
         });
-    }
-
-    /// Clear the record and sign in again, if the stored sign-in is still the
-    /// one this run read.
-    fn retry(&mut self) -> Result<(), CliError> {
-        let load = || configured(&self.config);
-        let cleared = self
-            .store
-            .put_back(load, &self.profile, &self.org, &self.seen, |l| l.guard.clear())?;
-        if !cleared {
-            return Err(CliError::Usage(
-                "another command changed the stored sign-in meanwhile; run this again".into(),
-            ));
-        }
-        self.renew()
     }
 
     /// GET `path` as JSON, any status but 2xx an error: 404 not found, the
@@ -607,8 +595,17 @@ impl Reader {
 
     /// A usable token, under the lock ([`LoginStore::renew`]): the one another
     /// run stored meanwhile, or a new one from the refresh grant, else from the
-    /// password grant, unless the stored password was refused before.
-    fn renew(&mut self) -> Result<(), CliError> {
+    /// password grant, unless an earlier try of the password stops this one. With
+    /// [`Sender::Person`] the password is sent, whatever the refresh token would
+    /// give. A failure is the run's one ([`RunRenewal`]).
+    fn renew(&mut self, sender: Sender) -> Result<(), CliError> {
+        let renewal = std::mem::take(&mut self.renewal);
+        let done = renewal.renew(|| self.renew_now(sender));
+        self.renewal = renewal;
+        done
+    }
+
+    fn renew_now(&mut self, sender: Sender) -> Result<(), CliError> {
         if self.renewed {
             return Err(CliError::Auth("the API ended the session twice in one run".into()));
         }
@@ -625,12 +622,17 @@ impl Reader {
             &self.login.username,
             |stored| {
                 let held = |t: &Option<Secret>| t.as_ref().map(|t| t.expose().to_string());
-                held(&stored.access_token) == held(&mine) || !fresh(stored)
+                match sender {
+                    Sender::Run => held(&stored.access_token) == held(&mine) || !fresh(stored),
+                    // Another one was stored meanwhile: there is nothing to retry.
+                    Sender::Person => stored.guard.record().is_some(),
+                }
             },
             |stored, save| {
                 asked.set(true);
                 client.within(RENEWAL_LIMIT, || {
-                    if let Some(refresh) = stored.refresh_token.as_ref().map(dup) {
+                    let refresh = stored.refresh_token.as_ref().map(dup);
+                    if let Some(refresh) = refresh.filter(|_| sender == Sender::Run) {
                         if let Some(t) = client.refresh_grant(&oauth, &refresh)? {
                             keep(stored, &oauth, t, false);
                             return Ok(());
@@ -642,6 +644,7 @@ impl Reader {
                         stored,
                         |l| &mut l.guard,
                         crate::time::now(),
+                        sender,
                         save,
                         |b| blocked(profile, org, b),
                         |l| {
@@ -654,6 +657,9 @@ impl Reader {
                     .map_err(|e| match stored.guard.record() {
                         // The first run it happened to says what to do too.
                         Some(b) if e.remedy().is_none() => e.with_remedy(way_on(profile, org, b)),
+                        // Not about the password: a sign-in also reads the web
+                        // app's OAuth client again.
+                        None if e.is_auth() && e.remedy().is_none() => e.with_remedy(sign_in_again(profile, org)),
                         _ => e,
                     })?;
                     keep(stored, &oauth, t, true);

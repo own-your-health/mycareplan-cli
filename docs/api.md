@@ -54,6 +54,9 @@ What an answer to the password grant says of a stored password:
 | none after the request went out, or a 200 that does not read | sends it once more after 15 minutes, then no more (`outcome_unknown`) |
 | another 400 or 401, 429, a 5xx, no connection | sends it: the password was not judged |
 
+Within one command the first renewal that fails is the last: every later request
+of the command gets that failure, and nothing more is sent.
+
 ## Sessions
 
 Reads under `/api/` carry `Authorization: Bearer <access_token>`; 401 when

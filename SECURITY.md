@@ -29,9 +29,10 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 - Every write and removal of a sign-in holds one lock,
   `~/.config/mycareplan/token-refresh.lock`. A renewal reads the stored sign-in
   again under it, and one for another account is refused with nothing sent.
-- The stored password is sent by itself only until a try does not sign in, so
-  mycareplan cannot lock the account by repeating it (README, "What needs a
-  person").
+- The stored password is not sent again by itself once MyCarePlan refuses it or
+  asks for a code, and after a try with no readable answer only once more, 15
+  minutes later. Other failures (another 400 or 401, a 429, a 5xx, no
+  connection) do not judge the password, and a later command sends it again.
 - `auth logout` and `profiles remove` remove what they name and need no vault
   key. With the keychain out of reach both stop with nothing removed. `auth
   reset` removes every sign-in and the vault key, for every `--config`, since

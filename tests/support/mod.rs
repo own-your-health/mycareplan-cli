@@ -23,6 +23,9 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
+/// What happens while a request is being answered.
+pub type Change = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 pub struct State {
     /// Tokens issued so far; the current pair is the last.
@@ -33,7 +36,8 @@ pub struct State {
     pub refresh_grants: usize,
     /// Every request line, in order.
     pub requests: Vec<String>,
-    pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    pub meanwhile: Option<Change>,
+    pub on_request: Option<(&'static str, Change)>,
     /// Requests whose path holds the first are answered this much later.
     pub slow: Option<(&'static str, std::time::Duration)>,
     /// Every request's Authorization header, in order (`-` for none).
@@ -48,6 +52,8 @@ pub struct State {
     pub password: Option<&'static str>,
     /// The next password grants get no answer: the connection closes.
     pub no_answer: bool,
+    /// What every password grant answers instead: a status line and a body.
+    pub password_answer: Option<(&'static str, &'static str)>,
     /// Every password grant fails with a server error.
     pub sign_in_broken: bool,
     /// Thread 77's messages come in a shape mycareplan does not know.
@@ -109,6 +115,11 @@ impl Mock {
     /// found back.
     pub fn meanwhile(&self, change: impl FnOnce() + Send + 'static) {
         self.state.lock().unwrap().meanwhile = Some(Box::new(change));
+    }
+
+    /// [`meanwhile`](Self::meanwhile) for the next request to `path`.
+    pub fn on_request(&self, path: &'static str, change: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().on_request = Some((path, Box::new(change)));
     }
 
     pub fn requests(&self) -> Vec<String> {
@@ -243,6 +254,13 @@ fn handle(mut stream: TcpStream, shared: &Mutex<State>) {
     if let Some(change) = meanwhile {
         change();
     }
+    let due = {
+        let mut s = shared.lock().unwrap();
+        s.on_request.take_if(|(path, _)| req.path.contains(*path))
+    };
+    if let Some((_, change)) = due {
+        change();
+    }
     let slow = shared.lock().unwrap().slow;
     if let Some((_, by)) = slow.filter(|(path, _)| req.path.contains(path)) {
         std::thread::sleep(by);
@@ -277,6 +295,9 @@ fn handle(mut stream: TcpStream, shared: &Mutex<State>) {
                     state.password_grants += 1;
                     if state.no_answer {
                         return;
+                    }
+                    if let Some((status, body)) = state.password_answer {
+                        return json(&mut stream, status, body);
                     }
                     if state.sign_in_broken {
                         return api_error(&mut stream, "500 Internal Server Error");

@@ -674,10 +674,22 @@ fn read_then_status(w: &Env) -> (Option<i32>, Value, Value) {
 #[test]
 fn a_password_that_did_not_sign_in_is_sent_once() {
     type Fault = fn(&mut support::State);
-    let faults: [(Fault, i32, &str, &str); 3] = [
+    let faults: [(Fault, i32, &str, &str); 5] = [
         (|s| s.password = Some("another one"), 3, "refused", "password_refused"),
         (|s| s.second_factor = true, 3, "needs_person", "password_needs_person"),
         (|s| s.no_answer = true, 5, "outcome_unknown", "password_outcome_unknown"),
+        (
+            |s| s.password_answer = Some(("200 OK", "<html>maintenance</html>")),
+            5,
+            "outcome_unknown",
+            "password_outcome_unknown",
+        ),
+        (
+            |s| s.password_answer = Some(("200 OK", r#"{"token_type":"bearer"}"#)),
+            5,
+            "outcome_unknown",
+            "password_outcome_unknown",
+        ),
     ];
     for (fault, code, why, reason) in faults {
         let w = signed_in();
@@ -699,32 +711,81 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
         }
         assert_eq!(w.mock.password_grants(), 2, "the sign-in and one try: {why}");
 
-        // A person clears it: not without being asked, and then it works again.
+        // A person has it sent once more: not without being asked, and the record
+        // stays while nothing judges the password.
         w.mock.set(|s| {
             s.password = None;
             s.second_factor = false;
             s.no_answer = false;
+            s.password_answer = None;
+            s.sign_in_broken = true;
         });
         w.read(&["auth", "retry"]).assert().code(6);
         assert_eq!(w.mock.password_grants(), 2);
-        w.read(&["auth", "retry", "--force"]).assert().success();
+        w.read(&["auth", "retry", "--force"]).assert().code(5);
         assert_eq!(w.mock.password_grants(), 3);
+        let (stopped, said, after) = read_then_status(&w);
+        assert_eq!((stopped, said), (Some(3), reason.into()));
+        assert_eq!(after["password_block"], status["password_block"]);
+        assert_eq!(w.mock.password_grants(), 3);
+
+        // The password is what a retry tries: no refresh token answers for it.
+        w.mock.set(|s| s.sign_in_broken = false);
+        let refreshes = w.mock.refresh_grants();
+        let out = w.read(&["auth", "retry", "--force", "--json"]).assert().success();
+        assert_eq!(json_of(&out)["org"], "clinic");
+        assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (refreshes, 4));
         let (after, _, status) = read_then_status(&w);
         assert_eq!((after, &status["password_block"]), (Some(0), &Value::Null));
         w.read(&["auth", "retry", "--force"]).assert().code(2);
     }
 
-    let w = signed_in();
-    w.mock.expire_access();
-    w.mock.set(|s| {
-        s.refuse_refresh = true;
-        s.sign_in_broken = true;
-    });
-    for grants in [2, 3] {
-        let (code, _, status) = read_then_status(&w);
-        assert_eq!((code, &status["password_block"]), (Some(5), &Value::Null));
-        assert_eq!(w.mock.password_grants(), grants);
+    type Unjudged = (&'static str, &'static str);
+    let faults: [(Unjudged, i32); 3] = [
+        (("500 Internal Server Error", ""), 5),
+        (("429 Too Many Requests", ""), 5),
+        (("401 Unauthorized", r#"{"error":"invalid_client"}"#), 3),
+    ];
+    for (answer, code) in faults {
+        let w = signed_in();
+        w.mock.expire_access();
+        w.mock.set(|s| {
+            s.refuse_refresh = true;
+            s.password_answer = Some(answer);
+        });
+        for grants in [2, 3] {
+            let (read, _, status) = read_then_status(&w);
+            assert_eq!(
+                (read, &status["password_block"]),
+                (Some(code), &Value::Null),
+                "{answer:?}"
+            );
+            assert_eq!(w.mock.password_grants(), grants);
+        }
+        // The way on is named where it is the sign-in.
+        let out = w.read(&["patients", "list", "--json"]).output().unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let remedy = said["error"]["remedy"].as_str().unwrap_or_default();
+        assert_eq!(remedy.contains("auth login --overwrite"), code == 3, "{said}");
     }
+}
+
+/// The token ends during an export and cannot be renewed: what is left is
+/// skipped, and neither grant is sent again for it.
+#[test]
+fn an_export_renews_once_whatever_it_still_has_to_read() {
+    let w = signed_in();
+    let state = w.mock.state.clone();
+    w.mock.on_request("/api/appointments", move || {
+        let mut s = state.lock().unwrap();
+        s.access = Some("ended".into());
+        s.refuse_refresh = true;
+        s.password_answer = Some(("429 Too Many Requests", ""));
+    });
+    let out = w.read(&["-q", "records", "export", "--ndjson"]).assert();
+    let last = lines(&out).pop().unwrap();
+    assert!(last["skipped"].as_array().unwrap().len() > 2, "{last}");
+    assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 2));
 }
 
 /// Another run renews while this one waits for its answer: this one takes the

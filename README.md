@@ -85,10 +85,11 @@ never picked for you.
   lasts about an hour; the next command renews it by itself with the refresh
   token, or signs in again with the stored password. A sign-in therefore
   lasts until the password changes.
-- Failed sign-ins can lock an account, so mycareplan sends the stored password
-  by itself only until a try does not sign in. When MyCarePlan refuses it or
-  asks for a code, no later command sends it again (exit 3). After a try
-  without an answer one command may send it once more, 15 minutes later.
+- Failed sign-ins can lock an account, so mycareplan stops sending the stored
+  password by itself once MyCarePlan refuses it, asks for a code, or twice in a
+  row gives no readable answer (the second time at least 15 minutes after the
+  first). Commands are exit 3 then. A rate limit, a server error or no connection
+  does not count.
   `auth status` says what happened. `auth login --overwrite` stores the
   account's current password and goes on; `auth retry` sends the stored one once
   more.
@@ -114,7 +115,7 @@ never picked for you.
 | 0 | ok |
 | 1 | other errors. From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
 | 2 | usage |
-| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. `password_refused` is also the reason when this command's own try is refused, and `second_factor` when it is asked for a code. `account_mismatch`: the profile was signed in as another account while the command ran; nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
 | 4 | not found |
 | 5 | MyCarePlan or the network failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another mycareplan held the lock on the stored sign-ins for too long. After that last one `auth logout` has deleted the sign-in: run it again to finish |
 | 6 | a command that asks first (`auth retry`, `auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
@@ -186,8 +187,8 @@ sign-ins and settings. Scripts change where they relied on one of these:
 - `auth login` asks the keychain before it reads the password.
 - A read whose renewed sign-in could not be stored succeeds with a warning. It
   failed.
-- A stored password that did not sign in is not sent again by the next command.
-  Each one sent it again, which could lock the account. Going back to v0.2.0
+- A stored password that MyCarePlan refused, or asked a code for, is not sent
+  again by the next command. Each one sent it again, which could lock the account. Going back to v0.2.0
   does that again.
 
 Going back to v0.2.0 works until a profile is added or renamed. After that

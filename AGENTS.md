@@ -53,7 +53,7 @@ first.
 
 Read `docs/api.md` before changing a request. A refused password counts
 toward the account's lock: never retry a refused sign-in, and renew at most
-once per command (`Reader`).
+once per command (`Reader`, `src/reauth.rs`), failed or not.
 
 A renewal runs inside `LoginStore::renew`, which reads the stored sign-in again
 under the lock. The stored password goes through `send_password` only
