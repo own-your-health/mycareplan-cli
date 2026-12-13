@@ -165,6 +165,7 @@ fn what_to_do_is_named_at_once() {
         };
         let first = remedy();
         assert!(first.contains("mycareplan auth login --overwrite"), "{first}");
+        assert_eq!(first.contains("turn two-factor sign-in off"), !refused, "{first}");
         assert_eq!(remedy(), first);
         assert_eq!(w.mock.password_grants(), 2);
     }
@@ -776,14 +777,16 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
         w.mock.set(|s| s.sign_in_broken = false);
         let refreshes = w.mock.refresh_grants();
         let out = w.read(&["auth", "retry", "--force", "--json"]).assert().success();
-        assert_eq!(json_of(&out)["org"], "clinic");
+        let out = json_of(&out);
+        assert_eq!((&out["org"], &out["sent"]), (&"clinic".into(), &true.into()));
         assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (refreshes, 4));
         let (after, _, status) = read_then_status(&w);
         assert_eq!((after, &status["password_block"]), (Some(0), &Value::Null));
         // Nothing is left to retry, and nothing is sent.
         let grants = w.mock.password_grants();
         let again = w.read(&["auth", "retry", "--force", "--json"]).assert().success();
-        assert_eq!(json_of(&again)["signed_in"], true);
+        let again = json_of(&again);
+        assert_eq!((&again["signed_in"], &again["sent"]), (&true.into(), &false.into()));
         assert_eq!(w.mock.password_grants(), grants);
     }
 

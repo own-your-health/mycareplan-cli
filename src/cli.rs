@@ -113,6 +113,9 @@ pub enum AuthCmd {
     /// or the password is right again. `auth status` says why they stopped. Asks
     /// first; without a terminal it needs --force (exit 6). For another password
     /// use `auth login --overwrite`.
+    ///
+    /// With nothing to retry it sends nothing and is exit 0: `sent` is false, and
+    /// `signed_in` says only that a sign-in is stored.
     Retry {
         #[command(flatten)]
         org: OrgArg,
