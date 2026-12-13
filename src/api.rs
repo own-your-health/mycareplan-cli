@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use pk_cli_core::{CliError, Reason};
+use pk_cli_core::CliError;
 use pk_cli_secrets::Secret;
 use reqwest::blocking::Client as Http;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -274,7 +274,7 @@ impl Client {
                     let e = CliError::Auth(
                         "the account has two-factor sign-in on, which this mycareplan does not support yet".into(),
                     )
-                    .because(Reason::Provider("second_factor"))
+                    .because(Why::NeedsPerson.reason())
                     .with_remedy("docs/api.md, \"Two-factor sign-in\"");
                     return Err(Unsigned::because(Why::NeedsPerson, e));
                 }
@@ -283,19 +283,32 @@ impl Client {
             400 | 401 => {
                 let code = oauth_error(&a);
                 let said = code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default();
-                // The one error that is about the password.
+                // Of OAuth's errors (RFC 6749, 5.2) this one is about the password.
                 Err(match code.as_deref() {
                     Some("invalid_grant") => Unsigned::because(
                         Why::Refused,
                         CliError::Auth(format!("MyCarePlan refused the user name and password{said}"))
                             .because(Why::Refused.reason()),
                     ),
-                    _ => Unsigned::untried(CliError::Auth(format!("MyCarePlan refused the sign-in{said}"))),
+                    Some(
+                        "invalid_client"
+                        | "invalid_request"
+                        | "invalid_scope"
+                        | "unauthorized_client"
+                        | "unsupported_grant_type",
+                    ) => Unsigned::untried(CliError::Auth(format!("MyCarePlan refused the sign-in{said}"))),
+                    _ => unknown(CliError::Auth(format!("MyCarePlan refused the sign-in{said}"))),
                 })
             }
-            s => Err(Unsigned::untried(CliError::Upstream(format!(
-                "the token endpoint answered {s}"
-            )))),
+            s => {
+                let e = CliError::Upstream(format!("the token endpoint answered {s}"));
+                // A rate limit or a server error judged nothing. Any other may have.
+                Err(if s == 429 || s >= 500 {
+                    Unsigned::untried(e)
+                } else {
+                    unknown(e)
+                })
+            }
         }
     }
 
@@ -425,6 +438,21 @@ pub fn client_in_script(js: &str) -> Option<OauthClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Being offline judges no password: a connection that did not open sent
+    /// nothing, and one that closed without an answer may have.
+    #[test]
+    fn a_request_is_sent_only_over_a_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let client = Client::new(&root).unwrap();
+        let post = || client.try_send(client.http.post(&root).body("{}"));
+        let server = std::thread::spawn(move || drop(listener.accept().unwrap()));
+        assert!(post().err().unwrap().0);
+        server.join().unwrap();
+        // The listener went with the thread.
+        assert!(!post().err().unwrap().0);
+    }
 
     #[test]
     fn the_main_script_is_the_one_the_page_names() {

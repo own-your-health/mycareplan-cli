@@ -654,6 +654,48 @@ mod tests {
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
+    /// A run goes on only as the account it started for, and only for a profile
+    /// that is still there: another account's stored sign-in is refused before
+    /// anything is asked of it or sent, and so is a removed profile's.
+    #[test]
+    fn a_run_never_takes_another_accounts_sign_in() {
+        let dir = temp_dir("account");
+        let store = LoginStore::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let there = || Ok(serde_json::from_str(r#"{"home":{}}"#).unwrap());
+        let mine = dummy().username;
+        let other = Login {
+            username: Secret::new("someone-else"),
+            ..dummy()
+        };
+        store.put(&home(), "clinic", &other).unwrap();
+        let e = store
+            .renew(
+                there,
+                &home(),
+                "clinic",
+                &mine,
+                |_| panic!("looked at another account's sign-in"),
+                |_, _| panic!("sent something as another account"),
+            )
+            .map(drop)
+            .unwrap_err();
+        assert_eq!((e.exit_code(), e.reason()), (3, Some(Reason::AccountMismatch)), "{e}");
+        let kept = store.get(&home(), "clinic").unwrap().unwrap();
+        assert_eq!(kept.username.expose(), "someone-else");
+
+        store.put(&home(), "clinic", &dummy()).unwrap();
+        let gone = store.renew(
+            || Ok(Profiles::new()),
+            &home(),
+            "clinic",
+            &mine,
+            |_| true,
+            |_, _| panic!("sent something for a removed profile"),
+        );
+        assert!(gone.is_err());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
     /// `profiles leftovers` lists and deletes sign-ins no profile has, and
     /// leaves a configured profile's.
     #[test]

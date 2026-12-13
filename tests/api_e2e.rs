@@ -674,10 +674,22 @@ fn read_then_status(w: &Env) -> (Option<i32>, Value, Value) {
 #[test]
 fn a_password_that_did_not_sign_in_is_sent_once() {
     type Fault = fn(&mut support::State);
-    let faults: [(Fault, i32, &str, &str); 5] = [
+    let faults: [(Fault, i32, &str, &str); 7] = [
         (|s| s.password = Some("another one"), 3, "refused", "password_refused"),
         (|s| s.second_factor = true, 3, "needs_person", "password_needs_person"),
         (|s| s.no_answer = true, 5, "outcome_unknown", "password_outcome_unknown"),
+        (
+            |s| s.password_answer = Some(("400 Bad Request", r#"{"error":"account_disabled"}"#)),
+            3,
+            "outcome_unknown",
+            "password_outcome_unknown",
+        ),
+        (
+            |s| s.password_answer = Some(("403 Forbidden", "")),
+            5,
+            "outcome_unknown",
+            "password_outcome_unknown",
+        ),
         (
             |s| s.password_answer = Some(("200 OK", "<html>maintenance</html>")),
             5,
@@ -696,8 +708,11 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
         w.mock.expire_access();
         w.mock.set(|s| s.refuse_refresh = true);
         w.mock.set(fault);
-        let (first, _, status) = read_then_status(&w);
+        let (first, said, status) = read_then_status(&w);
         assert_eq!(first, Some(code), "{why}");
+        // The try itself says the same as the commands it stops.
+        let says = why != "outcome_unknown";
+        assert_eq!(said, if says { reason.into() } else { Value::Null });
         assert_eq!(status["authenticated"], false, "{status}");
         assert_eq!(status["password_block"]["reason"], reason, "{status}");
         assert!(status["password_block"].get("password_id").is_none(), "{status}");
@@ -710,6 +725,10 @@ fn a_password_that_did_not_sign_in_is_sent_once() {
             let (again, said, _) = read_then_status(&w);
             assert_eq!((again, said), (Some(3), reason.into()));
         }
+        let out = w.read(&["patients", "list"]).assert().code(3);
+        let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        let by_itself = said.contains("not sent again by itself");
+        assert_eq!(by_itself, why != "outcome_unknown", "{said}");
         assert_eq!(w.mock.password_grants(), 2, "the sign-in and one try: {why}");
 
         // A person has it sent once more: not without being asked, and the record
@@ -814,6 +833,31 @@ fn a_download_that_cannot_renew_stops() {
     let asked = asked.iter().filter(|r| r.contains("/api/v8/attachment/"));
     assert_eq!(asked.count(), 1);
     assert_eq!((w.mock.refresh_grants(), w.mock.password_grants()), (1, 2));
+}
+
+/// `auth retry` whose sign-in could not be stored is an error: the record is
+/// still there and stops the next command.
+#[test]
+fn a_retry_that_cannot_be_stored_did_not_work() {
+    let w = signed_in();
+    w.mock.expire_access();
+    w.mock.set(|s| {
+        s.refuse_refresh = true;
+        s.password = Some("another one");
+    });
+    assert_eq!(read_then_status(&w).0, Some(3));
+    w.mock.set(|s| s.password = None);
+    let config = w.config.join("mycareplan/config.json");
+    let kept = std::fs::read(&config).unwrap();
+    let broken = config.clone();
+    w.mock.on_request("/oauth/v2/token", move || {
+        std::fs::write(&broken, "not a config").unwrap()
+    });
+    let out = w.read(&["-q", "auth", "retry", "--force"]).assert().failure();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(said.contains("could not be stored"), "{said}");
+    std::fs::write(&config, kept).unwrap();
+    assert_eq!(read_then_status(&w).0, Some(3));
 }
 
 /// Another run renews while this one waits for its answer: this one takes the

@@ -188,9 +188,13 @@ fn way_on(profile: &ProfileName, org: &str, block: &PasswordBlock) -> String {
 fn blocked(profile: &ProfileName, org: &str, block: &PasswordBlock) -> CliError {
     CliError::Auth(format!(
         "the password stored for profile `{profile}` at `{org}` was sent on {}, and MyCarePlan {}; it is not sent \
-         again by itself, since failed sign-ins lock the account",
+         again {}, since failed sign-ins can lock the account",
         block.at,
-        block.why.said()
+        block.why.said(),
+        match &block.again_at {
+            Some(at) => format!("before {at}"),
+            None => "by itself".into(),
+        }
     ))
     .because(block.why.reason())
     .with_remedy(way_on(profile, org, block))
@@ -316,7 +320,7 @@ pub fn retry(
         block.why.said()
     );
     confirm::confirm(force, &question)?;
-    reader.renew(Sender::Person)?;
+    reader.renew(Sender::Person(&block))?;
     if common.json {
         output::json(&json!({ "schema": "auth-retry/v1", "signed_in": true, "org": org_name }));
     } else if !common.quiet {
@@ -613,14 +617,14 @@ impl Reader {
     /// password grant, unless an earlier try of the password stops this one. With
     /// [`Sender::Person`] the password is sent, whatever the refresh token would
     /// give. A failure is the run's one ([`RunRenewal`]).
-    fn renew(&mut self, sender: Sender) -> Result<(), CliError> {
+    fn renew(&mut self, sender: Sender<'_>) -> Result<(), CliError> {
         let renewal = std::mem::take(&mut self.renewal);
         let done = renewal.renew(|| self.renew_now(sender));
         self.renewal = renewal;
         done
     }
 
-    fn renew_now(&mut self, sender: Sender) -> Result<(), CliError> {
+    fn renew_now(&mut self, sender: Sender<'_>) -> Result<(), CliError> {
         if self.renewed {
             return Err(CliError::Auth("the API ended the session twice in one run".into()));
         }
@@ -629,7 +633,7 @@ impl Reader {
         let (client, quiet) = (&self.client, self.quiet);
         let (profile, org) = (self.profile.name(), self.org.as_str());
         let mine = self.login.access_token.as_ref().map(dup);
-        let asked = Cell::new(false);
+        let (asked, sent) = (Cell::new(false), Cell::new(false));
         let (login, unstored) = self.store.renew(
             || configured(&self.config),
             &self.profile,
@@ -639,8 +643,8 @@ impl Reader {
                 let held = |t: &Option<Secret>| t.as_ref().map(|t| t.expose().to_string());
                 match sender {
                     Sender::Run => held(&stored.access_token) == held(&mine) || !fresh(stored),
-                    // Another one was stored meanwhile: there is nothing to retry.
-                    Sender::Person => stored.guard.record().is_some(),
+                    // `send_password` compares what is there with what was confirmed.
+                    Sender::Person(_) => true,
                 }
             },
             |stored, save| {
@@ -653,8 +657,10 @@ impl Reader {
                             return Ok(());
                         }
                     }
-                    // Over for sure: `auth status` must not call it valid.
-                    stored.access_token = None;
+                    if sender == Sender::Run {
+                        // Over for sure: `auth status` must not call it valid.
+                        stored.access_token = None;
+                    }
                     let t = send_password(
                         stored,
                         |l| &mut l.guard,
@@ -663,6 +669,7 @@ impl Reader {
                         save,
                         |b| blocked(profile, org, b),
                         |l| {
+                            sent.set(true);
                             if !quiet {
                                 eprintln!("the kept session has ended; signing in again");
                             }
@@ -670,6 +677,8 @@ impl Reader {
                         },
                     )
                     .map_err(|e| match stored.guard.record() {
+                        // Nothing was sent: the error says itself what to do.
+                        _ if !sent.get() => e,
                         // The first run it happened to says what to do too.
                         Some(b) if e.remedy().is_none() => e.with_remedy(way_on(profile, org, b)),
                         // Not about the password: a sign-in also reads the web
@@ -685,8 +694,13 @@ impl Reader {
         self.renewed |= asked.get();
         self.seen = login.seen();
         self.login = login;
-        if let Some(e) = unstored {
-            self.write_backs.run(|| Err(e));
+        match (sender, unstored) {
+            (Sender::Run, Some(e)) => drop(self.write_backs.run(|| Err(e))),
+            // The record is still there, and stops the next command.
+            (Sender::Person(_), Some(e)) => {
+                return Err(e.with_note("the password signed in, but that could not be stored, so commands still stop"))
+            }
+            (_, None) => {}
         }
         Ok(())
     }

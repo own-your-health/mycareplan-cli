@@ -13,6 +13,7 @@ pinned to tags.
 | `src/app.rs` | Dispatch; `profiles`, `orgs`, `config`, `info` |
 | `src/orgs.rs` | Practices: the API root and its checks |
 | `src/password_guard.rs` | What came of the last try of the stored password, and whether a run may send it |
+| `src/reauth.rs` | One renewal per run. Goes at the next cli-common pin |
 | `src/api.rs` | The API client: the OAuth client from the web app's script, the password and refresh grants, bearer reads held to the API's root |
 | `src/auth.rs` | `auth *`, and `Reader`: reads that renew the token by themselves |
 | `src/session.rs` | The vault entries (the one seam that knows where secrets live) |
@@ -51,16 +52,17 @@ first.
 
 ## The API
 
-Read `docs/api.md` before changing a request. A refused password counts
-toward the account's lock: never retry a refused sign-in, and renew at most
-once per command (`Reader`, `src/reauth.rs`), failed or not.
+Read `docs/api.md` before changing a request. A refused password counts toward
+the account's lock: never retry a refused sign-in without a person (only `auth
+retry` does, after asking or with `--force`), and renew at most once per command
+(`Reader`, `src/reauth.rs`), failed or not.
 
 A renewal runs inside `LoginStore::renew`, which reads the stored sign-in again
 under the lock. The stored password goes through `send_password` only
 (`src/password_guard.rs`, which knows no portal): it is on record before it is
-sent, and a try that did not sign in stops the next run. `Client::password_grant`
-says what an answer means. A new error of the portal is `Unsigned::untried` only
-when it shows that the password was not judged.
+sent, and a try that did not sign in stops the next run.
+`Client::password_grant` says what an answer means. A new error of the portal is
+`Unsigned::untried` only when it shows that the password was not judged.
 
 ## Tests are offline, always
 

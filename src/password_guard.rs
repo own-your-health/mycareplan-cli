@@ -156,12 +156,13 @@ impl Unsigned {
 
 /// Who decided that the stored password goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sender {
+pub enum Sender<'a> {
     /// The run itself, which a record stops.
     Run,
-    /// A person confirmed one try. The record stays until the password signs in
-    /// or is judged again.
-    Person,
+    /// A person confirmed one try, having seen this record. It stays until the
+    /// password signs in or is judged again. With another one there by now, which
+    /// a run wrote while the question was open, nothing is sent.
+    Person(&'a PasswordBlock),
 }
 
 /// Send the password that `login`, as it was just read under the caller's lock,
@@ -177,13 +178,26 @@ pub fn send_password<L, T>(
     login: &mut L,
     guard: impl Fn(&mut L) -> &mut PasswordGuard,
     now: u64,
-    sender: Sender,
+    sender: Sender<'_>,
     save: impl Fn(&L) -> Result<(), CliError>,
     blocked: impl FnOnce(&PasswordBlock) -> CliError,
     send: impl FnOnce(&L) -> Result<T, Unsigned>,
 ) -> Result<T, CliError> {
-    if let (Sender::Run, Some(block)) = (sender, guard(login).blocked(now)) {
-        return Err(blocked(block));
+    match (sender, guard(login).record()) {
+        (Sender::Run, _) => {
+            if let Some(block) = guard(login).blocked(now) {
+                return Err(blocked(block));
+            }
+        }
+        (Sender::Person(seen), Some(block)) if block == seen => {}
+        (Sender::Person(_), Some(block)) => {
+            return Err(blocked(block).with_note("another command tried it since this was asked, so nothing was sent"));
+        }
+        (Sender::Person(_), None) => {
+            return Err(CliError::Usage(
+                "another command signed in, or a password was stored, since this was asked; nothing was sent".into(),
+            ));
+        }
     }
     let before = guard(login).record().cloned();
     guard(login).block(Why::OutcomeUnknown, now, before.as_ref());
@@ -230,7 +244,7 @@ mod tests {
     }
 
     fn run_as(
-        sender: Sender,
+        sender: Sender<'_>,
         stored: &RefCell<String>,
         now: u64,
         answer: Result<(), Unsigned>,
@@ -350,14 +364,31 @@ mod tests {
         let stored = entry(PasswordGuard::default());
         assert!(run(&stored, NOW, failed(Why::Refused)).0);
         let on_record = stored.borrow().clone();
+        let seen = || {
+            let login: Entry = serde_json::from_str(&stored.borrow()).unwrap();
+            login.guard.record().cloned().unwrap()
+        };
+        let first = seen();
         let untried = Err(Unsigned::untried(CliError::Upstream("busy".into())));
-        assert!(run_as(Sender::Person, &stored, NOW + 9, untried).0);
+        assert!(run_as(Sender::Person(&first), &stored, NOW + 9, untried).0);
         assert_eq!(*stored.borrow(), on_record);
         assert!(!run(&stored, NOW + 9, Ok(())).0);
 
-        assert!(run_as(Sender::Person, &stored, NOW + 9, failed(Why::OutcomeUnknown)).0);
+        let unknown = failed(Why::OutcomeUnknown);
+        assert!(run_as(Sender::Person(&first), &stored, NOW + 9, unknown).0);
         assert!(!run(&stored, NOW + 9 + 400 * 86_400, Ok(())).0);
-        assert!(run_as(Sender::Person, &stored, NOW + 10, Ok(())).1.is_ok());
+
+        // What was confirmed is the record before that one, and after the next
+        // try there is none.
+        let (sent, done) = run_as(Sender::Person(&first), &stored, NOW + 10, Ok(()));
+        assert_eq!(
+            (sent, done.unwrap_err().reason()),
+            (false, Some(Why::OutcomeUnknown.reason()))
+        );
+        let now = seen();
+        assert!(run_as(Sender::Person(&now), &stored, NOW + 10, Ok(())).1.is_ok());
+        let (sent, done) = run_as(Sender::Person(&now), &stored, NOW + 10, Ok(()));
+        assert_eq!((sent, done.unwrap_err().exit_code()), (false, 2));
         assert!(run(&stored, NOW + 10, Ok(())).0);
     }
 

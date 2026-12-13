@@ -51,8 +51,8 @@ What an answer to the password grant says of a stored password:
 |---|---|
 | `invalid_grant` | does not send it (`refused`) |
 | `auth_code` | does not send it (`needs_person`): each grant can send a code |
-| none after the request went out, or a 200 that does not read | sends it once more after 15 minutes, then no more (`outcome_unknown`) |
-| another 400 or 401, 429, a 5xx, no connection | sends it: the password was not judged |
+| none after the request went out, a 200 that does not read, or any answer not in this table | sends it once more after 15 minutes, then no more (`outcome_unknown`) |
+| another of OAuth's own errors (`invalid_client`, `invalid_request`, `invalid_scope`, `unauthorized_client`, `unsupported_grant_type`), 429, a 5xx, no connection | sends it: the password was not judged |
 
 Within one command the first renewal that fails is the last: every later request
 of the command gets that failure, and nothing more is sent. An export ends
