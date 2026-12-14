@@ -100,6 +100,7 @@ never picked for you.
 |---|---|
 | `profiles list\|add\|rename\|remove\|leftovers` | The logins, and what is kept that no profile has (`profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1`). Removing one removes its stored sign-ins |
 | `orgs list\|add\|remove` | The practices (`org-list/v1`) |
+| `auth key` | read the vault's key past every cache and say whether macOS asked (auth-key/v1); no profile. Run it once at the screen after an install or an update and choose "Always Allow"; `--no-dialog` then checks, exit 0 when the next read raises no dialog, exit 3 when it would |
 | `auth login\|status\|retry\|logout\|reset` | The stored sign-in per profile and practice. `status --json` says whether it renews by itself, and has in `password_block` the last try of the stored password that did not sign in (`reason`, `at`, and `again_at` where a command may try once more). `authenticated` is false while that holds the password back and the token has ended; after `again_at` it does not. `retry` asks, then sends the stored password once more (`auth-retry/v1`). With nothing to retry it sends nothing, is exit 0 and prints `"sent": false`; `signed_in` then says only that a sign-in is stored, not that the password was accepted |
 | `patients list` | The login's patient, under an id mycareplan derives from the account (`patient-list/v1`) |
 | `records export --ndjson [--since D]` | Past appointments as `Encounter`s, vitals as `Observation`s, the messages as a text transcript, every other list as JSON and every signed document's PDF, as `records-stream/v1`. `--since` bounds the dated records |
@@ -113,12 +114,21 @@ never picked for you.
 | Exit code | When |
 | --- | --- |
 | 0 | ok |
-| 1 | other errors. `auth retry` when another command tried or stored a password while it was asking (`error.reason` is `password_state_changed`; nothing was sent). From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 1 | other errors. `auth retry` when another command tried or stored a password while it was asking (`error.reason` is `password_state_changed`; nothing was sent). From the keychain: the vault's key is lost (`mycareplan auth reset`), what is stored does not read (`mycareplan auth logout`), or the key was not given: its dialog was denied, or the keychain is locked with nobody to ask (`error.reason` is `key_not_read`; nothing is lost, so run the command again and allow it), for every command but `auth key`. At a terminal the command waits while the dialog is open; without one it waits 60 seconds and is exit 3 (`key_not_read`): do not run it again at once, since each run raises another dialog; answer it, or run `mycareplan auth key` at the screen. `MYCAREPLAN_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none |
 | 2 | usage |
-| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. The first two are also the reasons when this command's own try, or `auth login`, gets that answer. `account_mismatch`: the profile was signed in as another account while the command ran; nothing was sent. Also `profiles leftovers --no-dialog` when a dialog is needed, and when its `--wait` ran out (`error.reason` is `key_not_read`) |
+| 3 | no sign-in is stored, or MyCarePlan refused it. `error.reason` is `password_refused`, `password_needs_person` or `password_outcome_unknown` when an earlier try of the stored password stops this command: nothing was sent. The first two are also the reasons when this command's own try, or `auth login`, gets that answer. `account_mismatch`: the profile was signed in as another account while the command ran; nothing was sent. Also `auth key` without the key (`error.reason` is `key_not_read`: a denied dialog, `--no-dialog` when one is needed, `--wait` ran out), `profiles leftovers --no-dialog` when a dialog is needed, its `--wait` run out, and any read of the key without a terminal past its wait |
 | 4 | not found |
 | 5 | MyCarePlan or the network failed; the keychain is out of reach (`error.reason` is `keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another mycareplan held the lock on the stored sign-ins for too long. After that last one `auth logout` has deleted the sign-in: run it again to finish |
 | 6 | a command that asks first (`auth retry`, `auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal to ask on and without `--force` |
+
+A key that was not given is exit 1 from every command but `auth key`, and exit 3
+from `auth key` (cli-common's `auth key` contract, DESIGN.md §1.4). A script that
+must tell "allow the keychain's dialog" from "sign in again" reads
+`error.reason`: `key_not_read` is the dialog, whatever the exit code.
+
+`records export --ndjson` that fails before its stream begins prints the error
+line, then its `--json` error document (`{"error": {code, message, reason?,
+remedy?}}`) as the last line of stderr, so medrec reads why; stdout stays empty.
 
 Past appointments become FHIR `Encounter`s and vitals of known kinds become
 `Observation`s with LOINC codes. The messages are one plain-text transcript.
@@ -168,6 +178,32 @@ config. One stored through another `--config`, at a practice this one does not
 have, stays: the command says so, and `profiles leftovers` lists it.
 
 ### Upgrading
+
+To 0.4.0 (cli-common v0.57.0, medical-common v0.6.21), nothing to do for
+sign-ins. Scripts change where they relied on one of these:
+
+- `auth reset` is cli-common's: `auth-reset/v1` counts what went as
+  `entries_removed`, and as `sessions_removed`; `removed` is gone. It gives
+  `ended_at_provider: false` too, and `entries_of_no_profile` where the names
+  read without a dialog.
+- A command that nobody watches no longer waits for ever for the keychain:
+  without a terminal it ends after 60 seconds with exit 3 (`key_not_read`). Do
+  not run it again at once, since each run raises another dialog: answer it, or
+  run `mycareplan auth key` at the screen and choose Always Allow.
+  `MYCAREPLAN_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none.
+- A missing, unknown or malformed `--profile` has a reason in the JSON error:
+  `profile_required`, `profile_unknown`, `profile_invalid`. Exit 2, as before.
+- `MYCAREPLAN_KEYCHAIN_SERVICE` no longer puts the vault's key in a file: in a
+  release build that service's key is a keychain item.
+- New: `auth key`, and the error document at the end of stderr of an export
+  that failed before its stream began.
+
+Going back: the first `profiles add` or `rename` of this release keeps the
+config as it was, in `config.json.before-storage-names`. To return to 0.3.0,
+install it and put that file in the place of `config.json`. Profiles added
+since are not in it.
+
+From 0.2.x:
 
 Nothing to do for sign-ins: the profiles you have keep their names,
 sign-ins and settings. Scripts change where they relied on one of these:

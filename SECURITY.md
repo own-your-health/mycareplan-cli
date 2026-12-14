@@ -26,6 +26,12 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   sign-in names the OAuth error code alone.
 - The config file (`0600`) holds the profile names, their storage names and the practices' API
   addresses: no secret, no user name, no record.
+  The first storage name written to it leaves a copy of the file as it was
+  beside it, `config.json.before-storage-names` (`0600` too), for going back to
+  a release before; it holds the same kind of content.
+- A release build keeps the vault's key only in the keychain. The tests' key in a
+  file (`MYCAREPLAN_TEST_KEYS`) is in a build with the feature `test-keys` alone, which
+  no release has: `make smoke` checks that the binary does not hold the variable.
 - Every write and removal of a sign-in holds one lock,
   `~/.config/mycareplan/token-refresh.lock`. A renewal reads the stored sign-in
   again under it, and one for another account is refused with nothing sent.
@@ -55,7 +61,8 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 ## Tests
 
 `MYCAREPLAN_KEYCHAIN_SERVICE` (tests and `make smoke` only) moves the vault
-under `$XDG_CONFIG_HOME` with its key in a file there, so no test reads or
-writes the keychain, and `MYCAREPLAN_TEST_API_ROOT` points every practice and
+under `$XDG_CONFIG_HOME`, its key that service's keychain item; with
+`MYCAREPLAN_TEST_KEYS`, in a build with the feature `test-keys` alone, the key
+is a file there, so no test reads or writes the keychain, and `MYCAREPLAN_TEST_API_ROOT` points every practice and
 the web app at a server on this machine; both are ignored unless that
 variable is set, and the override accepts only a loopback address.

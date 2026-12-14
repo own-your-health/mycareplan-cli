@@ -12,8 +12,6 @@ pinned to tags.
 | `src/cli.rs` | The command tree |
 | `src/app.rs` | Dispatch; `profiles`, `orgs`, `config`, `info` |
 | `src/orgs.rs` | Practices: the API root and its checks |
-| `src/password_guard.rs` | What came of the last try of the stored password, and whether a run may send it |
-| `src/reauth.rs` | One renewal per run. Goes at the next cli-common pin |
 | `src/api.rs` | The API client: the OAuth client from the web app's script, the password and refresh grants, bearer reads held to the API's root |
 | `src/auth.rs` | `auth *`, and `Reader`: reads that renew the token by themselves |
 | `src/session.rs` | The vault entries (the one seam that knows where secrets live) |
@@ -55,11 +53,11 @@ first.
 Read `docs/api.md` before changing a request. A refused password counts toward
 the account's lock: never retry a refused sign-in without a person (only `auth
 retry` does, after asking or with `--force`), and renew at most once per command
-(`Reader`, `src/reauth.rs`), failed or not.
+(`Reader`, `pk_cli_auth::reauth::RunRenewal`), failed or not.
 
 A renewal runs inside `LoginStore::renew`, which reads the stored sign-in again
 under the lock. The stored password goes through `send_password` only
-(`src/password_guard.rs`, which knows no portal): it is on record before it is
+(`pk_cli_auth::password_guard`, which knows no portal): it is on record before it is
 sent, and a try that did not sign in stops the next run. After a first try with
 no readable answer a command sends it once more, 15 minutes later; a try that
 was not judged stops nothing. `Client::password_grant` says what an answer
@@ -69,8 +67,9 @@ the password was not judged.
 ## Tests are offline, always
 
 `cargo test` and `make verify` reach no server and no keychain:
-`MYCAREPLAN_KEYCHAIN_SERVICE` makes the vault a test one with its key in a
-file, and `MYCAREPLAN_TEST_API_ROOT` points every practice, and the web app the
+`MYCAREPLAN_KEYCHAIN_SERVICE` makes the vault a test one, and with
+`MYCAREPLAN_TEST_KEYS`, in a build with the feature `test-keys` (`make test` and
+`make lint` build with it; no release does), its key is a file, and `MYCAREPLAN_TEST_API_ROOT` points every practice, and the web app the
 OAuth client is read from, at the mock in `tests/support` (127.0.0.1).
 Nothing a test runs opens a window or a dialog.
 

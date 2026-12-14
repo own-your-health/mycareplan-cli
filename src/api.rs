@@ -21,7 +21,7 @@ use reqwest::blocking::Client as Http;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::password_guard::{Unsigned, Why};
+use pk_cli_auth::password_guard::{Unsigned, Why};
 
 /// What every request says it is.
 pub const USER_AGENT: &str = concat!(

@@ -84,9 +84,35 @@ pub fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
+    // `auth key` prints its own report; its exit code is the report's.
+    if let Command::Auth(AuthCmd::Key(args)) = &cli.command {
+        match auth_key(&cli, args) {
+            Ok(0) => return,
+            Ok(code) => std::process::exit(code),
+            Err(e) => std::process::exit(output::fail(&e, cli.common.json)),
+        }
+    }
     if let Err(e) = run(&cli) {
+        // An export that failed before its stream began: after the line people
+        // read, its `--json` document as stderr's last line, for medrec to
+        // read its reason (medical-common v0.6.20). One that failed after
+        // the header ended its stream and exited already.
+        if let Command::Records(RecordsCmd::Export(args)) = &cli.command {
+            if args.ndjson {
+                std::process::exit(pk_med_records::fail_before_header(&e));
+            }
+        }
         std::process::exit(output::fail(&e, cli.common.json));
     }
+}
+
+/// `auth key`: the vault's key read past every cache, with a lost key naming
+/// `auth reset`, as every other read does. It needs no profile and refuses one.
+pub fn auth_key(cli: &Cli, args: &pk_cli_auth::key::KeyArgs) -> Result<i32, CliError> {
+    pk_med_records::refuse_profile(cli.profile.profile.as_deref(), BIN, "auth key")?;
+    let store = crate::session::LoginStore::open()?;
+    let check = store.vault().check_key(args)?.map_failure(crate::session::lost_key);
+    Ok(check.emit(cli.common.json))
 }
 
 fn store(cli: &Cli) -> ConfigStore {
@@ -98,14 +124,24 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
     match &cli.command {
         Command::Auth(AuthCmd::Reset { force }) => {
             ctx.no_profile("auth reset")?;
+            // Asks, or needs --force (exit 6), before the vault is opened.
+            pk_cli_core::confirm::require_confirmable(
+                *force,
+                cli.common.interactive(),
+                "remove every --config's sign-ins and the vault's key",
+            )?;
+            let store = crate::session::LoginStore::open()?;
             let load = || configured(&ctx.store);
-            crate::auth::reset(*force, cli.common.interactive(), ctx.json(), ctx.quiet(), load)
+            pk_cli_auth::reset::Reset::new(BIN, "the practice's portal", store.vault(), &store.lock)
+                .profiles(&load)
+                .count_as("sessions_removed")
+                .run(&pk_cli_auth::reset::ResetArgs { force: *force }, &cli.common)
         }
         Command::Auth(cmd) => {
             let org_arg = match cmd {
                 AuthCmd::Login(l) => &l.org,
                 AuthCmd::Status(o) | AuthCmd::Logout(o) | AuthCmd::Retry { org: o, .. } => o,
-                AuthCmd::Reset { .. } => unreachable!("handled above"),
+                AuthCmd::Reset { .. } | AuthCmd::Key(_) => unreachable!("handled above"),
             };
             let cfg = ctx.config()?;
             let profile = ctx.profile(&cfg)?;
@@ -121,7 +157,7 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
                 }
                 AuthCmd::Status(_) => crate::auth::status(&profile, &org_name, ctx.json(), ctx.quiet()),
                 AuthCmd::Logout(_) => crate::auth::logout(&profile, &org_name, ctx.json(), ctx.quiet()),
-                AuthCmd::Reset { .. } => unreachable!("handled above"),
+                AuthCmd::Reset { .. } | AuthCmd::Key(_) => unreachable!("handled above"),
             }
         }
         Command::Api(args) => {
