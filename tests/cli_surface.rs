@@ -349,19 +349,19 @@ fn config_show_holds_no_secret() {
 }
 
 /// `auth reset` is cli-common's: `auth-reset/v1` counts what went as
-/// `entries_removed`, and as `sessions_removed` (0.4.0; it was `removed`).
+/// `entries_removed` (0.4.0), and as `removed` too, the field of the releases
+/// before, deprecated and kept for this version.
 #[test]
-fn auth_reset_counts_the_sessions_it_removes() {
+fn auth_reset_counts_what_it_removes() {
     let out = mycareplan()
         .args(["auth", "reset", "--force", "--json"])
         .assert()
         .success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["schema"], "auth-reset/v1", "{v}");
-    assert_eq!(v["sessions_removed"], 0, "{v}");
     assert_eq!(v["entries_removed"], 0, "{v}");
+    assert_eq!(v["removed"], v["entries_removed"], "{v}");
     assert_eq!(v["ended_at_provider"], false, "{v}");
-    assert!(v.get("removed").is_none(), "{v}");
 }
 
 /// `auth key` reads the vault's key and says what came of it, with no profile:

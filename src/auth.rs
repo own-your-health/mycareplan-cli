@@ -1,7 +1,7 @@
-//! `auth login`, `auth status`, `auth logout` and `auth reset`, what
-//! `profiles remove` removes, and [`Reader`]: reads on the API that renew
-//! the access token by themselves, with the refresh token or, when that is
-//! refused, the stored password.
+//! `auth login`, `auth status` and `auth logout` (`auth reset` is
+//! cli-common's, in `app`), what `profiles remove` removes, and [`Reader`]:
+//! reads on the API that renew the access token by themselves, with the
+//! refresh token or, when that is refused, the stored password.
 //!
 //! A sign-in is kept through [`LoginStore`], which alone knows where.
 
@@ -961,5 +961,39 @@ mod tests {
         let held = RefreshLock::at(lock.path()).hold(|| Ok([write(|| Ok(true)), write(|| Ok(true))]));
         assert_eq!(held.unwrap(), [(3, false, true); 2]);
         assert_eq!(write(|| Ok(true)), (3, false, true));
+    }
+
+    /// `auth status` of an entry that does not read: it is there, and not signed
+    /// in. Another profile's is not touched by it.
+    #[test]
+    fn a_damaged_entry_is_stored_and_not_signed_in() {
+        let dir = temp_dir("damaged");
+        let keys = Arc::new(MemoryKeys::new());
+        let open = || LoginStore::with_vault(Vault::new(keys.clone(), dir.join("vault")));
+        for name in ["adult1", "adult2"] {
+            open().put(&stored(name), "clinic", &dummy()).unwrap();
+        }
+        let vault = Vault::new(keys.clone(), dir.join("vault"));
+        vault.put("adult1/clinic", &Secret::new("not-a-sign-in")).unwrap();
+        let of = |name: &str| {
+            let mut said = Vec::new();
+            let held = held_by(&open(), &stored(name), "clinic", &mut said).unwrap();
+            (held, String::from_utf8(said).unwrap())
+        };
+        let (held, said) = of("adult1");
+        assert!(matches!(held, (true, None)));
+        assert!(
+            said.starts_with("warning: the sign-in stored for profile `adult1` at `clinic`: "),
+            "{said}"
+        );
+        assert!(
+            said.contains("mycareplan auth logout --profile adult1 --org clinic"),
+            "{said}"
+        );
+        assert!(!said.contains("not-a-sign-in"), "{said}");
+        let (held, said) = of("adult2");
+        assert!(matches!(held, (true, Some(_))) && said.is_empty());
+        assert!(matches!(of("adult3").0, (false, None)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
