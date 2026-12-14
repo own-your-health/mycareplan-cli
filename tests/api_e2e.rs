@@ -44,6 +44,7 @@ impl Env {
     fn cmd(&self) -> Command {
         let mut cmd = support_bin::command();
         cmd.env("MYCAREPLAN_KEYCHAIN_SERVICE", "piekstra.mycareplan.hermetic-tests")
+            .env("MYCAREPLAN_TEST_KEYS", "1")
             .env("XDG_CONFIG_HOME", &self.config)
             // A config write takes its lock under HOME.
             .env("HOME", self.config.join("home"))
